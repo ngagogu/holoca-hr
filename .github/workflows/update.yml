@@ -48,7 +48,11 @@ jobs:
             echo "変更なし"
           else
             git commit -m "カードデータを更新"
-            git push
+            # 実行中に新しいファイルがアップロードされていても保存できるよう、最新に合わせてから送る
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push && break
+              sleep 5
+            done
           fi
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
