@@ -3,7 +3,7 @@
 """
 ホロカ ハイレア ビューア
 hololive OFFICIAL CARD GAME 公式カードリストのページソースから、選んだ収録弾の
-ハイレア（SEC / OUR / UR / HR / SY / OSR / SR / S）を抜き出して一覧表示するアプリです。
+ハイレア（SEC / OUR / UR / HR / SY / SR / S）を抜き出して一覧表示するアプリです。
 PC で起動すると、PC のブラウザと同じ Wi-Fi のスマホのブラウザから使えます。
 
 使い方:
@@ -36,7 +36,7 @@ from pathlib import Path
 
 BASE = os.environ.get("HOLOCA_BASE", "https://hololive-official-cardgame.com")   # 試験用に差し替え可
 UA = "Mozilla/5.0 (compatible; holoca-hr-viewer/2.0; personal use)"
-RARITIES = ["SEC", "OUR", "UR", "HR", "SY", "OSR", "SR", "S"]
+RARITIES = ["SEC", "OUR", "UR", "HR", "SY", "SR", "S"]      # 表示するレアリティ（OSR は対象外）
 WAIT_SEC = 0.6              # 公式サイトへの1リクエストごとの待ち時間（負荷を抑える）
 MAX_PAGES = 60              # 1弾あたりのページ数の上限（1ページ15枚）
 PRODUCTS_TTL = 12 * 3600    # 弾の一覧を取り直す間隔（秒）
@@ -171,6 +171,19 @@ def read_json(path):
         return None
 
 
+def load_set(code):
+    """保存済みの弾データを読む。対象外になったレアリティが残っていれば取り除いて保存し直す"""
+    path = SET_DIR / f"{code}.json"
+    data = read_json(path)
+    if data is None:
+        return None
+    cards = [c for c in data.get("cards", []) if c.get("rare") in RARITIES]
+    if len(cards) != len(data.get("cards", [])):
+        data["cards"] = cards
+        write_json(path, data)
+    return data
+
+
 def get_products(refresh=False):
     data = read_json(PRODUCTS_FILE)
     stale = not data or time.time() - data.get("ts", 0) > PRODUCTS_TTL
@@ -188,7 +201,7 @@ def get_products(refresh=False):
             print(f"  弾の一覧を更新できませんでした（保存済みの一覧を使います）: {e}", file=sys.stderr)
     out = []
     for p in data["items"]:
-        s = read_json(SET_DIR / f"{p['code']}.json")
+        s = load_set(p["code"])
         out.append({**p, "cached": bool(s), "count": len(s["cards"]) if s else 0,
                     "fetched_at": s["fetched_at"] if s else ""})
     return out
@@ -201,7 +214,7 @@ def get_set(code, refresh=False):
     if code not in known:
         raise ValueError(f"{code} は公式の弾一覧にありません")
     path = SET_DIR / f"{code}.json"
-    data = None if refresh else read_json(path)
+    data = None if refresh else load_set(code)
     if data is None:
         with FETCH_LOCK:
             print(f"{code} を取得中…")
@@ -562,9 +575,9 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 {
 const STATIC = /*__STATIC__*/false;   // true = 公開用ページ（data/*.json を読む）
 const BASE = "https://hololive-official-cardgame.com";
-const ORDER = ["SEC","OUR","UR","HR","SY","OSR","SR","S"];
-const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",OSR:"#ff9f6e",SR:"#6ec8ff",S:"#b8c0cc"};
-const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","OSR","SR"];   // S は初期状態でオフ
+const ORDER = ["SEC","OUR","UR","HR","SY","SR","S"];
+const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",SR:"#6ec8ff",S:"#b8c0cc"};
+const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","SR"];   // S は初期状態でオフ
 const STEP = 120;                                              // 一度に描画する枚数
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
@@ -681,7 +694,7 @@ async function loadSets(codes, refetch){
   busy = false; $("sGo").disabled = false;
   LOADED = codes.filter(c => setData[c]);
   store.set("sets", LOADED);
-  CARDS = LOADED.flatMap(c => setData[c].cards);
+  CARDS = LOADED.flatMap(c => setData[c].cards).filter(c => ORDER.includes(c.rare));   // 対象外のレアリティは表示しない
   buildFilters(); render();
   if (failed.length) { setProg("取得できなかった弾があります：" + failed.join("、"), 1, true); buildSheet(); return false; }
   setProg("", 1);
