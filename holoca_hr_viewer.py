@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ホロカ ハイレア ビューア
-hololive OFFICIAL CARD GAME 公式カードリストのページソースから、選んだ収録弾の
-ハイレア（SEC / OUR / UR / HR / SY / SR / S）を抜き出して一覧表示するアプリです。
+ホロカ ハイレア ビューア / hololive OCG High-Rarity Viewer
+hololive OFFICIAL CARD GAME 公式カードリスト（日本語版・英語版）のページソースから、
+選んだ収録弾のハイレア（SEC / OUR / UR / HR / SY / SR / S）を抜き出して一覧表示するアプリです。
+画面の言語（日本語 / English）と、カードの版（日本語版 / 英語版）を切り替えられます。
 PC で起動すると、PC のブラウザと同じ Wi-Fi のスマホのブラウザから使えます。
 
 使い方:
   python holoca_hr_viewer.py          # PC だけで使う（ブラウザが自動で開きます）
   python holoca_hr_viewer.py --lan    # スマホからも使う（表示された http://192.168.… をスマホで開く）
+  python holoca_hr_viewer.py --build-site site   # スマホ用の公開ページ（GitHub Pages 用）を書き出す
   終了するときは、この黒い画面で Ctrl + C
 
   画面右上の「収録弾」から見たい弾を選ぶと、その弾だけ公式サイトから取得します。
@@ -34,8 +36,12 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-BASE = os.environ.get("HOLOCA_BASE", "https://hololive-official-cardgame.com")   # 試験用に差し替え可
-UA = "Mozilla/5.0 (compatible; holoca-hr-viewer/2.0; personal use)"
+# カードの版ごとの公式サイト（試験用に環境変数で差し替え可）
+SITES = {
+    "ja": os.environ.get("HOLOCA_BASE", "https://hololive-official-cardgame.com"),
+    "en": os.environ.get("HOLOCA_BASE_EN", "https://en.hololive-official-cardgame.com"),
+}
+UA = "Mozilla/5.0 (compatible; holoca-hr-viewer/3.0; personal use)"
 RARITIES = ["SEC", "OUR", "UR", "HR", "SY", "SR", "S"]      # 表示するレアリティ（OSR は対象外）
 WAIT_SEC = 0.6              # 公式サイトへの1リクエストごとの待ち時間（負荷を抑える）
 MAX_PAGES = 60              # 1弾あたりのページ数の上限（1ページ15枚）
@@ -43,24 +49,19 @@ PRODUCTS_TTL = 12 * 3600    # 弾の一覧を取り直す間隔（秒）
 DEFAULT_PORT = 8765
 
 HERE = Path(__file__).resolve().parent
-CACHE_DIR = HERE / "holoca_cache"
-SET_DIR = CACHE_DIR / "sets"
-PRODUCTS_FILE = CACHE_DIR / "products.json"
-
-
-def use_cache_dir(path):
-    """キャッシュの置き場所を切り替える（公開用ページの書き出しで使う）"""
-    global CACHE_DIR, SET_DIR, PRODUCTS_FILE
-    CACHE_DIR = Path(path)
-    SET_DIR = CACHE_DIR / "sets"
-    PRODUCTS_FILE = CACHE_DIR / "products.json"
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
 FETCH_LOCK = threading.Lock()   # 公式サイトへは同時に1本だけ
 
 
+def edition_of(value):
+    if value not in SITES:
+        raise ValueError("版の指定が正しくありません（ja / en）")
+    return value
+
+
 # ================================================================ 公式サイトから取得
 def fetch(url, retries=3):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "ja"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "ja,en"})
     for i in range(retries):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -79,17 +80,32 @@ PRODUCT_RE = re.compile(
     r'<div class="name[^"]*">(.*?)</div>(.*?)</a>',
     re.S,
 )
-DATE_RE = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日")
+DATE_JA_RE = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日")
+DATE_EN_RE = re.compile(r"([A-Z][a-z]+)\.? (\d{1,2}), (\d{4})")
+MONTHS = {m: i for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june", "july",
+     "august", "september", "october", "november", "december"], 1)}
 ITEM_RE = re.compile(
     r'<li class="object-fit-img[^"]*">\s*<a href="([^"]+)">\s*'
     r'<img src="([^"]+)"[^>]*?alt="([^"]*)"',
     re.S,
 )
-RARE_RE = re.compile(r"_([A-Za-z]+)(?:_\d+)?\.(?:png|jpe?g|webp)$")
+RARE_RE = re.compile(r"_([A-Za-z]+)_?\d*\.(?:png|jpe?g|webp)$")   # 例: _SR.png / _SR_02.png / _SR01.png
+NO_RE = re.compile(r"([A-Za-z][A-Za-z0-9]*-\d+)")                 # 例: hBP01-021
 
 
 def strip_tags(s):
     return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+
+
+def parse_date(text):
+    m = DATE_JA_RE.search(text)
+    if m:
+        return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    m = DATE_EN_RE.search(text)
+    if m and m.group(1).lower() in MONTHS:
+        return f"{m.group(3)}-{MONTHS[m.group(1).lower()]:02d}-{int(m.group(2)):02d}"
+    return ""
 
 
 def parse_products(page_html):
@@ -100,59 +116,39 @@ def parse_products(page_html):
         if code in seen or not CODE_RE.match(code):
             continue
         seen.add(code)
-        m = DATE_RE.search(rest)
         products.append({
             "code": code,
             "cat": strip_tags(cat),
             "name": strip_tags(name),
-            "date": f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else "",
+            "date": parse_date(strip_tags(rest)),
         })
     return products
 
 
-def parse_items(fragment):
+def parse_items(fragment, base):
     """検索結果（cardsearch_ex）の断片から カード画像・名前・詳細ID・レアリティ を取り出す"""
     items = []
     for href, src, alt in ITEM_RE.findall(fragment):
         src = html.unescape(src)
         if src.startswith("/"):
-            src = BASE + src
+            src = base + src
         file = src.rsplit("/", 1)[-1]
+        stem = re.sub(r"^[A-Z]{2}_", "", file)          # 英語版の「EN_」を外す
         m_id = re.search(r"[?&]id=(\d+)", html.unescape(href))
-        m_no = re.match(r"([A-Za-z0-9]+-\d+)", file)
-        m_r = RARE_RE.search(file)
+        m_no = NO_RE.search(stem)
+        m_r = RARE_RE.search(stem)
         items.append({
             "img": src,
             "name": html.unescape(alt).strip(),
             "id": m_id.group(1) if m_id else "",
-            "product": src.rsplit("/", 2)[-2],       # 収録弾（画像フォルダ）
-            "no": m_no.group(1) if m_no else file,   # カード番号
+            "product": src.rsplit("/", 2)[-2],
+            "no": m_no.group(1) if m_no else stem,
             "rare": m_r.group(1).upper() if m_r else "?",
         })
     return items
 
 
-def fetch_set(code):
-    """1つの収録弾のハイレアをすべて取得する"""
-    rare_q = "&".join(f"rare%5B{i}%5D={r}" for i, r in enumerate(RARITIES))
-    cards, seen = [], set()
-    for page in range(1, MAX_PAGES + 1):
-        url = (f"{BASE}/cardlist/cardsearch_ex?keyword=&expansion_name={urllib.parse.quote(code)}"
-               f"&{rare_q}&view=image&page={page}")
-        items = parse_items(fetch(url))
-        if not items:           # 最終ページを超えると通常ページ（カード無し）が返る
-            break
-        for it in items:
-            if it["img"] not in seen and it["rare"] in RARITIES:
-                seen.add(it["img"])
-                it["product"] = code
-                cards.append(it)
-        print(f"  {code}: {page}ページ目（計{len(cards)}枚）")
-        time.sleep(WAIT_SEC)
-    return cards
-
-
-# ================================================================ キャッシュ
+# ================================================================ 版ごとのデータ置き場
 def now_str():
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
@@ -171,72 +167,90 @@ def read_json(path):
         return None
 
 
-def load_set(code):
-    """保存済みの弾データを読む。対象外になったレアリティが残っていれば取り除いて保存し直す"""
-    path = SET_DIR / f"{code}.json"
-    data = read_json(path)
-    if data is None:
-        return None
-    cards = [c for c in data.get("cards", []) if c.get("rare") in RARITIES]
-    if len(cards) != len(data.get("cards", [])):
-        data["cards"] = cards
-        write_json(path, data)
-    return data
+class Store:
+    """1つの版（日本語版 / 英語版）の取得とキャッシュ。日本語版は root 直下、英語版は root/en に置く"""
 
+    def __init__(self, edition, root):
+        self.edition = edition_of(edition)
+        self.base = SITES[edition]
+        self.dir = Path(root) if edition == "ja" else Path(root) / edition
+        self.set_dir = self.dir / "sets"
+        self.products_file = self.dir / "products.json"
 
-def get_products(refresh=False):
-    data = read_json(PRODUCTS_FILE)
-    stale = not data or time.time() - data.get("ts", 0) > PRODUCTS_TTL
-    if refresh or stale:
-        try:
+    def log(self, msg):
+        print(f"[{self.edition}] {msg}")
+
+    def fetch_set(self, code):
+        rare_q = "&".join(f"rare%5B{i}%5D={r}" for i, r in enumerate(RARITIES))
+        cards, seen = [], set()
+        for page in range(1, MAX_PAGES + 1):
+            url = (f"{self.base}/cardlist/cardsearch_ex?keyword=&expansion_name={urllib.parse.quote(code)}"
+                   f"&{rare_q}&view=image&page={page}")
+            items = parse_items(fetch(url), self.base)
+            if not items:           # 最終ページを超えると通常ページ（カード無し）が返る
+                break
+            for it in items:
+                if it["img"] not in seen and it["rare"] in RARITIES:
+                    seen.add(it["img"])
+                    it["product"] = code
+                    cards.append(it)
+            self.log(f"  {code}: {page}ページ目（計{len(cards)}枚）")
+            time.sleep(WAIT_SEC)
+        return cards
+
+    def load_set(self, code):
+        """保存済みの弾データを読む。対象外になったレアリティが残っていれば取り除いて保存し直す"""
+        path = self.set_dir / f"{code}.json"
+        data = read_json(path)
+        if data is None:
+            return None
+        cards = [c for c in data.get("cards", []) if c.get("rare") in RARITIES]
+        if len(cards) != len(data.get("cards", [])):
+            data["cards"] = cards
+            write_json(path, data)
+        return data
+
+    def get_products(self, refresh=False):
+        data = read_json(self.products_file)
+        stale = not data or time.time() - data.get("ts", 0) > PRODUCTS_TTL
+        if refresh or stale:
+            try:
+                with FETCH_LOCK:
+                    self.log("弾の一覧を取得中…")
+                    items = parse_products(fetch(f"{self.base}/cardlist/"))
+                if items:
+                    data = {"ts": time.time(), "items": items}
+                    write_json(self.products_file, data)
+            except Exception as e:
+                if not data:
+                    raise
+                print(f"  弾の一覧を更新できませんでした（保存済みの一覧を使います）: {e}", file=sys.stderr)
+        out = []
+        for p in data["items"]:
+            s = self.load_set(p["code"])
+            out.append({**p, "cached": bool(s), "count": len(s["cards"]) if s else 0,
+                        "fetched_at": s["fetched_at"] if s else ""})
+        return out
+
+    def get_set(self, code, refresh=False):
+        if not CODE_RE.match(code or ""):
+            raise ValueError("弾コードが正しくありません")
+        known = {p["code"] for p in (read_json(self.products_file) or {}).get("items", [])}
+        if code not in known:
+            raise ValueError(f"{code} は公式の弾一覧にありません")
+        data = None if refresh else self.load_set(code)
+        if data is None:
             with FETCH_LOCK:
-                print("弾の一覧を取得中…")
-                items = parse_products(fetch(f"{BASE}/cardlist/"))
-            if items:
-                data = {"ts": time.time(), "items": items}
-                write_json(PRODUCTS_FILE, data)
-        except Exception as e:
-            if not data:
-                raise
-            print(f"  弾の一覧を更新できませんでした（保存済みの一覧を使います）: {e}", file=sys.stderr)
-    out = []
-    for p in data["items"]:
-        s = load_set(p["code"])
-        out.append({**p, "cached": bool(s), "count": len(s["cards"]) if s else 0,
-                    "fetched_at": s["fetched_at"] if s else ""})
-    return out
-
-
-def get_set(code, refresh=False):
-    if not CODE_RE.match(code or ""):
-        raise ValueError("弾コードが正しくありません")
-    known = {p["code"] for p in (read_json(PRODUCTS_FILE) or {}).get("items", [])}
-    if code not in known:
-        raise ValueError(f"{code} は公式の弾一覧にありません")
-    path = SET_DIR / f"{code}.json"
-    data = None if refresh else load_set(code)
-    if data is None:
-        with FETCH_LOCK:
-            print(f"{code} を取得中…")
-            data = {"code": code, "fetched_at": now_str(), "cards": fetch_set(code)}
-        write_json(path, data)
-        print(f"  {code}: {len(data['cards'])}枚を保存しました")
-    return data
+                self.log(f"{code} を取得中…")
+                data = {"code": code, "fetched_at": now_str(), "cards": self.fetch_set(code)}
+            write_json(self.set_dir / f"{code}.json", data)
+            self.log(f"  {code}: {len(data['cards'])}枚を保存しました")
+        return data
 
 
 # ================================================================ 公開用ページ（GitHub Pages など）の書き出し
-def build_site(out_dir, full=False, recent_days=120):
-    """
-    スマホからURLで見られる静的なページを out_dir に書き出す。
-      out_dir/index.html          … ビューア
-      out_dir/data/index.json     … 弾の一覧（枚数・取得日時つき）
-      out_dir/data/sets/<弾>.json … 弾ごとのカード
-    すでにある弾のデータは使い回し、新しい弾と発売から recent_days 日以内の弾だけ取り直す。
-    full=True なら全弾を取り直す。
-    """
-    out = Path(out_dir).resolve()
-    use_cache_dir(out / "data")
-    items = get_products(refresh=True)
+def build_edition(store, full=False, recent_days=120):
+    items = store.get_products(refresh=True)
     today = datetime.date.today()
     fetched = 0
     for p in items:
@@ -248,19 +262,49 @@ def build_site(out_dir, full=False, recent_days=120):
                 recent = True
         if full or not p["cached"] or recent:
             try:
-                get_set(p["code"], refresh=True)
+                store.get_set(p["code"], refresh=True)
                 fetched += 1
             except Exception as e:     # 1弾の失敗で全体を止めない（前回のデータを残す）
                 print(f"  {p['code']} を取得できませんでした: {e}", file=sys.stderr)
-    items = get_products()
-    write_json(CACHE_DIR / "index.json", {"generated_at": now_str(), "items": items})
+    items = store.get_products()
+    write_json(store.dir / "index.json", {"generated_at": now_str(), "items": items})
+    store.log(f"{len(items)}弾（うち{fetched}弾を取得）・計{sum(p['count'] for p in items)}枚")
+
+
+def build_site(out_dir, full=False, editions=("ja", "en")):
+    """
+    スマホからURLで見られる静的なページを out_dir に書き出す。
+      out_dir/index.html             … ビューア
+      out_dir/data/index.json        … 日本語版の弾の一覧   out_dir/data/sets/<弾>.json    … 日本語版のカード
+      out_dir/data/en/index.json     … 英語版の弾の一覧     out_dir/data/en/sets/<弾>.json … 英語版のカード
+    すでにある弾のデータは使い回し、新しい弾と発売から120日以内の弾だけ取り直す（full=True なら全弾）。
+    """
+    out = Path(out_dir).resolve()
+    ok = 0
+    for ed in editions:
+        try:
+            build_edition(Store(ed, out / "data"), full=full)
+            ok += 1
+        except Exception as e:         # 片方の版が取れなくても、もう片方は公開する
+            print(f"[{ed}] 取得できませんでした（前回のデータを残します）: {e}", file=sys.stderr)
+    if ok == 0:
+        sys.exit("どちらの版も取得できませんでした")
     (out / "index.html").write_text(
         APP_HTML.replace("/*__STATIC__*/false", "true"), encoding="utf-8", newline="\n")
-    total = sum(p["count"] for p in items)
-    print(f"\n{len(items)}弾（うち{fetched}弾を取得）・計{total}枚を書き出しました → {out}")
+    print(f"\n書き出しました → {out}")
 
 
 # ================================================================ 画面（ローカルサーバ）
+STORES = {}
+
+
+def store_for(edition):
+    edition = edition_of(edition)
+    if edition not in STORES:
+        STORES[edition] = Store(edition, HERE / "holoca_cache")
+    return STORES[edition]
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "holoca-hr-viewer"
 
@@ -284,19 +328,20 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         qs = urllib.parse.parse_qs(u.query)
         refresh = qs.get("refresh") == ["1"]
+        edition = (qs.get("ed") or ["ja"])[0]
         try:
             if u.path in ("/", "/index.html"):
                 self._send(200, APP_HTML.encode("utf-8"), "text/html; charset=utf-8")
             elif u.path == "/api/products":
-                self._json(get_products(refresh))
+                self._json(store_for(edition).get_products(refresh))
             elif u.path == "/api/set":
-                self._json(get_set((qs.get("code") or [""])[0], refresh))
+                self._json(store_for(edition).get_set((qs.get("code") or [""])[0], refresh))
             else:
-                self._text(404, "見つかりません")
+                self._text(404, "Not found")
         except ValueError as e:
             self._text(400, str(e))
         except Exception as e:
-            self._text(502, f"公式サイトから取得できませんでした（{e}）")
+            self._text(502, f"公式サイトから取得できませんでした / Could not reach the official site ({e})")
 
     def log_message(self, fmt, *args):
         pass    # アクセスログは出さない
@@ -342,24 +387,24 @@ def main():
     port = httpd.server_address[1]
 
     local_url = f"http://localhost:{port}/"
-    print("=" * 56)
-    print(" ホロカ ハイレア ビューア を起動しました")
-    print(f"  PC で開く     : {local_url}")
+    print("=" * 60)
+    print(" ホロカ ハイレア ビューア / hololive OCG High-Rarity Viewer")
+    print(f"  PC で開く / Open on this PC : {local_url}")
     if args.lan:
         ip = lan_ip()
         if ip:
-            print(f"  スマホで開く  : http://{ip}:{port}/   （PC と同じ Wi-Fi で）")
-        print("  ※ 初回は Windows のファイアウォール確認が出たら「プライベートネットワーク」を許可してください")
+            print(f"  スマホで開く / Open on phone : http://{ip}:{port}/   （同じ Wi-Fi で / same Wi-Fi）")
+        print("  ※ Windows のファイアウォール確認が出たら「プライベートネットワーク」を許可してください")
     else:
-        print("  スマホからも使うときは --lan を付けて起動してください")
-    print("  終了するには Ctrl + C")
-    print("=" * 56)
+        print("  スマホからも使うときは --lan を付けて起動 / Use --lan to open from your phone")
+    print("  終了 / Quit : Ctrl + C")
+    print("=" * 60)
     if not args.no_open:
         threading.Timer(0.8, lambda: webbrowser.open(local_url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\n終了しました")
+        print("\n終了しました / Stopped")
     finally:
         httpd.server_close()
 
@@ -434,33 +479,65 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 .empty{color:var(--sub);text-align:center;padding:60px 16px}
 .empty button{margin-top:14px}
 .more{display:block;margin:24px auto 0;height:44px;padding:0 28px;border-radius:22px;border:1px solid var(--line);background:var(--panel)}
+
+/* 言語・カードの版 */
+.langwrap{position:relative}
+.hbtn.lang{display:inline-flex;align-items:center;gap:6px;padding:0 10px}
+.hbtn.lang svg{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.hbtn.lang .globe{width:18px;height:18px}
+.hbtn.lang .caret{width:12px;height:12px;opacity:.7;transition:transform .15s}
+.hbtn.lang[aria-expanded="true"] .caret{transform:rotate(180deg)}
+.lcode{display:none;font-weight:700;font-size:12px;letter-spacing:.04em}
+.langmenu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:168px;padding:4px;
+  background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.langmenu button{display:flex;align-items:center;justify-content:space-between;width:100%;height:42px;padding:0 12px;
+  border:0;border-radius:7px;background:none;font-size:14px;text-align:left}
+.langmenu button:hover,.langmenu button:focus-visible{background:var(--panel2)}
+.langmenu button[aria-checked="true"]{color:var(--accent);font-weight:700}
+.langmenu button[aria-checked="true"]::after{content:"✓";font-weight:700}
+.edrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{height:34px;min-width:84px;padding:0 14px;border:0;background:var(--panel2);font-size:13px;color:var(--sub)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--accent);color:#06121b;font-weight:800}
 </style>
 </head>
 <body>
 <header id="hdr">
   <div class="top">
-    <h1>ホロカ ハイレア</h1>
+    <h1 data-i18n="title">ホロカ ハイレア</h1>
     <span class="count" id="count"></span>
-    <button class="hbtn main" id="openSets">収録弾<b id="setCount" hidden></b></button>
-    <button class="hbtn ftoggle" id="ftoggle" aria-expanded="false" aria-controls="controls">絞り込み<b id="fcount" hidden></b></button>
+    <div class="langwrap" id="langWrap">
+      <button class="hbtn lang" id="langBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="langMenu" aria-label="Language / 言語">
+        <svg class="globe" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+        <span class="lname" id="langName"></span><span class="lcode" id="langCode"></span>
+        <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>
+      </button>
+      <div class="langmenu" id="langMenu" role="menu" aria-label="Language / 言語" hidden>
+        <button role="menuitemradio" data-lang="ja" lang="ja">日本語</button>
+        <button role="menuitemradio" data-lang="en" lang="en">English</button>
+      </div>
+    </div>
+    <button class="hbtn main" id="openSets"><span data-i18n="sets">収録弾</span><b id="setCount" hidden></b></button>
+    <button class="hbtn ftoggle" id="ftoggle" aria-expanded="false" aria-controls="controls"><span data-i18n="filters">絞り込み</span><b id="fcount" hidden></b></button>
   </div>
   <div class="controls" id="controls">
     <div class="chips" id="chips"></div>
-    <select id="product" aria-label="表示する弾"><option value="">選択中のすべての弾</option></select>
-    <select id="sort" aria-label="並び順">
-      <option value="new">新しい弾順</option>
-      <option value="rare">レアリティ順</option>
-      <option value="name">名前順</option>
+    <select id="product" data-i18n-aria="productAria"><option value="" data-i18n="allSets">選択中のすべての弾</option></select>
+    <select id="sort" data-i18n-aria="sortAria">
+      <option value="new" data-i18n="sortNew">新しい弾順</option>
+      <option value="rare" data-i18n="sortRare">レアリティ順</option>
+      <option value="name" data-i18n="sortName">名前順</option>
     </select>
-    <input type="search" id="q" placeholder="名前・カード番号で検索" enterkeyhint="search" aria-label="検索">
-    <div class="cols">列数 <button id="cMinus" aria-label="列を減らす">−</button><span id="cVal"></span><button id="cPlus" aria-label="列を増やす">＋</button></div>
+    <input type="search" id="q" enterkeyhint="search" data-i18n-ph="search" data-i18n-aria="search">
+    <div class="cols"><span data-i18n="cols">列数</span> <button id="cMinus" data-i18n-aria="fewer">−</button><span id="cVal"></span><button id="cPlus" data-i18n-aria="moreCols">＋</button></div>
   </div>
 </header>
 
 <main>
   <div class="grid" id="grid"></div>
   <div class="empty" id="empty" hidden></div>
-  <button class="more" id="more" hidden>さらに表示</button>
+  <button class="more" id="more" data-i18n="more" hidden>さらに表示</button>
 </main>
 
 <!-- 収録弾の選択 -->
@@ -493,20 +570,27 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 </style>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sTitle">
   <div class="sbox">
-    <div class="shead"><h2 id="sTitle">表示する収録弾を選ぶ</h2><button class="x" id="sClose" aria-label="閉じる">×</button></div>
-    <div class="quick">
-      <button data-q="latest">最新のブースター</button>
-      <button data-q="boosters">ブースターすべて</button>
-      <button data-q="cached">取得済みすべて</button>
-      <button data-q="none">選択を解除</button>
-      <button id="sRefresh">弾の一覧を更新</button>
+    <div class="shead"><h2 id="sTitle" data-i18n="sheetTitle">表示する収録弾を選ぶ</h2><button class="x" id="sClose" data-i18n-aria="close">×</button></div>
+    <div class="edrow">
+      <span data-i18n="edLabel">カードの版</span>
+      <div class="seg" role="radiogroup" data-i18n-aria="edLabel">
+        <button role="radio" data-ed="ja" data-i18n="edJa">日本語版</button>
+        <button role="radio" data-ed="en" data-i18n="edEn">英語版</button>
+      </div>
     </div>
-    <div class="slist" id="slist"><p class="grp">読み込み中…</p></div>
+    <div class="quick">
+      <button data-q="latest" data-i18n="qLatest">最新のブースター</button>
+      <button data-q="boosters" data-i18n="qBoosters">ブースターすべて</button>
+      <button data-q="cached" data-i18n="qCached">取得済みすべて</button>
+      <button data-q="none" data-i18n="qNone">選択を解除</button>
+      <button id="sRefresh" data-i18n="sRefresh">弾の一覧を更新</button>
+    </div>
+    <div class="slist" id="slist"><p class="grp" data-i18n="loading">読み込み中…</p></div>
     <div class="sfoot">
       <div class="bar"><i id="pbar"></i></div>
       <div class="prog" id="prog"></div>
-      <label><input type="checkbox" id="refetch"> 取得済みの弾も公式から取り直す</label>
-      <button class="go" id="sGo">表示する</button>
+      <label><input type="checkbox" id="refetch"> <span data-i18n="refetch">取得済みの弾も公式から取り直す</span></label>
+      <button class="go" id="sGo" data-i18n="go">表示する</button>
     </div>
   </div>
 </div>
@@ -553,61 +637,181 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
   .nav{top:auto;bottom:calc(14px + var(--sb));transform:none;height:52px;width:calc(50% - 22px)}
   .nav.prev{left:calc(14px + var(--sl))}.nav.next{right:calc(14px + var(--sr))}
 }
-@media (max-width:380px){h1{display:none}}
+@media (max-width:560px){h1{display:none}.count{font-size:12px}.top{gap:6px}.hbtn{padding:0 10px}.hbtn.lang{gap:4px;padding:0 8px}.lname{display:none}.lcode{display:inline}}
 </style>
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="mName">
   <span class="pos" id="mPos"></span>
-  <button class="close" id="mClose" aria-label="閉じる">×</button>
-  <button class="nav prev" id="mPrev" aria-label="前のカード">‹</button>
+  <button class="close" id="mClose" data-i18n-aria="close">×</button>
+  <button class="nav prev" id="mPrev" data-i18n-aria="prev">‹</button>
   <div class="pic"><img id="mImg" alt="" referrerpolicy="no-referrer"></div>
   <div class="info">
     <span class="badge" id="mRare"></span>
     <h2 id="mName"></h2>
     <p id="mNo"></p>
     <p id="mProd"></p>
-    <div><a id="mLink" target="_blank" rel="noopener noreferrer">公式のカード詳細 ↗</a></div>
-    <p class="hint">← → で切り替え／Esc で閉じる</p>
+    <div><a id="mLink" target="_blank" rel="noopener noreferrer" data-i18n="official">公式のカード詳細 ↗</a></div>
+    <p class="hint" data-i18n="hint">← → で切り替え／Esc で閉じる</p>
   </div>
-  <button class="nav next" id="mNext" aria-label="次のカード">›</button>
+  <button class="nav next" id="mNext" data-i18n-aria="next">›</button>
 </div>
 
 <script>
 {
 const STATIC = /*__STATIC__*/false;   // true = 公開用ページ（data/*.json を読む）
-const BASE = "https://hololive-official-cardgame.com";
+const SITE = {ja: "https://hololive-official-cardgame.com", en: "https://en.hololive-official-cardgame.com"};
 const ORDER = ["SEC","OUR","UR","HR","SY","SR","S"];
 const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",SR:"#6ec8ff",S:"#b8c0cc"};
 const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","SR"];   // S は初期状態でオフ
-const STEP = 120;                                              // 一度に描画する枚数
+const STEP = 120;                                         // 一度に描画する枚数
+
+/* ---------- 画面の文言（日本語 / English） ---------- */
+const T = {
+  ja: {
+    docTitle: "ホロカ ハイレア ビューア", title: "ホロカ ハイレア", 
+    sets: "収録弾", filters: "絞り込み", allSets: "選択中のすべての弾", productAria: "表示する弾", sortAria: "並び順",
+    sortNew: "新しい弾順", sortRare: "レアリティ順", sortName: "名前順", search: "名前・カード番号で検索",
+    cols: "列数", fewer: "列を減らす", moreCols: "列を増やす", more: "さらに表示",
+    sheetTitle: "表示する収録弾を選ぶ", close: "閉じる", edLabel: "カードの版", edJa: "日本語版", edEn: "英語版",
+    qLatest: "最新のブースター", qBoosters: "ブースターすべて", qCached: "取得済みすべて", qNone: "選択を解除",
+    sRefresh: "弾の一覧を更新", loading: "読み込み中…", refetch: "取得済みの弾も公式から取り直す", go: "表示する",
+    official: "公式のカード詳細 ↗", hint: "← → で切り替え／Esc で閉じる", prev: "前のカード", next: "次のカード",
+    edShort: {ja: "日本語版", en: "英語版"},
+    count: n => `${n}枚`,
+    setOf: name => `収録 ${name}`,
+    noSets: "表示する収録弾がまだ選ばれていません", pickSets: "収録弾を選ぶ", noMatch: "条件に合うカードがありません",
+    stSaved: (n, at) => `取得済み ${n}枚<br>${at}`, stCount: n => `${n}枚`, stNone: "ハイレアなし", stNot: "未取得",
+    released: d => `${d} 発売`, other: "その他",
+    pick: "見たい弾にチェックを入れて「表示する」を押してください",
+    pickSrv: "見たい弾にチェックを入れて「表示する」を押してください（初回は1弾あたり数秒かかります）",
+    needOne: "弾を1つ以上選んでください",
+    reading: "読み込み中", fetching: "公式サイトから取得中",
+    step: (v, c, i, n) => `${v}：${c}（${i}/${n}）`,
+    failed: l => "取得できなかった弾があります：" + l.join("、"),
+    refreshing: "公式サイトから弾の一覧を取得中…", refreshed: "弾の一覧を更新しました", refreshFail: "更新できませんでした：",
+    dataDate: d => `データ更新日時 ${d}`, listFail: "弾の一覧を取得できませんでした：",
+    loadFail: s => `データを読み込めませんでした（${s}）`,
+  },
+  en: {
+    docTitle: "hololive OCG High-Rarity Viewer", title: "holoca High Rares", 
+    sets: "Sets", filters: "Filters", allSets: "All selected sets", productAria: "Set to show", sortAria: "Sort order",
+    sortNew: "Newest set first", sortRare: "By rarity", sortName: "By name", search: "Search name or card no.",
+    cols: "Columns", fewer: "Fewer columns", moreCols: "More columns", more: "Show more",
+    sheetTitle: "Choose sets to show", close: "Close", edLabel: "Card edition", edJa: "Japanese", edEn: "English",
+    qLatest: "Latest booster", qBoosters: "All boosters", qCached: "All downloaded", qNone: "Clear",
+    sRefresh: "Refresh set list", loading: "Loading…", refetch: "Re-download sets already saved", go: "Show",
+    official: "Official card page ↗", hint: "← → to browse / Esc to close", prev: "Previous card", next: "Next card",
+    edShort: {ja: "JP", en: "EN"},
+    count: n => `${n} card${n === 1 ? "" : "s"}`,
+    setOf: name => `Set: ${name}`,
+    noSets: "No sets selected yet", pickSets: "Choose sets", noMatch: "No cards match your filters",
+    stSaved: (n, at) => `Saved · ${n}<br>${at}`, stCount: n => `${n} card${n === 1 ? "" : "s"}`, stNone: "No high rares", stNot: "Not downloaded",
+    released: d => `Released ${d}`, other: "Other",
+    pick: "Tick the sets you want, then press Show",
+    pickSrv: "Tick the sets you want, then press Show (the first download takes a few seconds per set)",
+    needOne: "Choose at least one set",
+    reading: "Loading", fetching: "Downloading from the official site",
+    step: (v, c, i, n) => `${v}: ${c} (${i}/${n})`,
+    failed: l => "Some sets could not be loaded: " + l.join(", "),
+    refreshing: "Fetching the set list from the official site…", refreshed: "Set list updated", refreshFail: "Could not update: ",
+    dataDate: d => `Data updated ${d}`, listFail: "Could not load the set list: ",
+    loadFail: s => `Could not load data (${s})`,
+  },
+};
+
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const store = {
   get(k, d){ try { const v = localStorage.getItem("holocaHR." + k); return v == null ? d : JSON.parse(v); } catch(e){ return d; } },
   set(k, v){ try { localStorage.setItem("holocaHR." + k, JSON.stringify(v)); } catch(e){} }
 };
+// 以前の保存形式（日本語版のみ）からの引き継ぎ
+if (store.get("sets.ja", null) == null && store.get("sets", null) != null) store.set("sets.ja", store.get("sets", []));
+if (store.get("product.ja", null) == null && store.get("product", null) != null) store.set("product.ja", store.get("product", ""));
+
+const urlLang = new URLSearchParams(location.search).get("lang");
+let LANG = ["ja", "en"].includes(urlLang) ? urlLang
+         : store.get("lang", (navigator.language || "ja").toLowerCase().startsWith("ja") ? "ja" : "en");
+if (!T[LANG]) LANG = "ja";
+let ED = store.get("ed", LANG);                 // 表示中のカードの版
+if (!SITE[ED]) ED = "ja";
+let sheetEd = ED;                               // 収録弾の選択画面で見ている版
+const t = k => T[LANG][k];
+
+/* ---------- データの読み込み ---------- */
 async function api(path){
   const r = await fetch(path, {cache: STATIC ? "no-cache" : "no-store"});
-  if (!r.ok) throw new Error(STATIC ? ("データを読み込めませんでした（" + r.status + "）") : ((await r.text()) || ("HTTP " + r.status)));
+  if (!r.ok) throw new Error(STATIC ? t("loadFail")(r.status) : ((await r.text()) || ("HTTP " + r.status)));
   return r.json();
 }
-let GENERATED = "";
-async function getProducts(refresh){
-  if (!STATIC) return api("api/products" + (refresh ? "?refresh=1" : ""));
-  const d = await api("data/index.json");
-  GENERATED = d.generated_at || "";
+const dataDir = ed => ed === "ja" ? "data/" : `data/${ed}/`;
+const GEN = {};
+async function getProducts(ed, refresh){
+  if (!STATIC) return api(`api/products?ed=${ed}${refresh ? "&refresh=1" : ""}`);
+  const d = await api(dataDir(ed) + "index.json");
+  GEN[ed] = d.generated_at || "";
   return d.items;
 }
-const getSet = (code, refresh) => STATIC
-  ? api(`data/sets/${encodeURIComponent(code)}.json`)
-  : api(`api/set?code=${encodeURIComponent(code)}${refresh ? "&refresh=1" : ""}`);
+const getSet = (ed, code, refresh) => STATIC
+  ? api(`${dataDir(ed)}sets/${encodeURIComponent(code)}.json`)
+  : api(`api/set?ed=${ed}&code=${encodeURIComponent(code)}${refresh ? "&refresh=1" : ""}`);
 
-let PRODUCTS = [], prodIdx = {}, prodName = {};
+const PROD = {};                                 // 版ごとの弾の一覧 {list, idx, name}
+function setProducts(ed, list){
+  const idx = {}, name = {};
+  list.forEach((p, i) => { idx[p.code] = i; name[p.code] = p.name; });
+  PROD[ed] = {list, idx, name};
+}
+async function ensureProducts(ed, refresh){
+  if (!PROD[ed] || refresh) setProducts(ed, await getProducts(ed, refresh));
+  return PROD[ed];
+}
+
 let CARDS = [], LOADED = [];
 const setData = {};
 const active = new Set(store.get("rare", DEFAULT_ON).filter(r => ORDER.includes(r)));
 let view = [], shown = 0, cur = -1, busy = false;
 const rank = r => { const i = ORDER.indexOf(r); return i < 0 ? 99 : i; };
-const pi = c => (c.product in prodIdx) ? prodIdx[c.product] : 999;
+const pidx = () => (PROD[ED] || {idx: {}}).idx;
+const pi = c => (c.product in pidx()) ? pidx()[c.product] : 999;
+
+/* ---------- 言語の切り替え ---------- */
+function applyLang(){
+  document.documentElement.lang = LANG;
+  document.title = t("docTitle");
+  document.querySelectorAll("[data-i18n]").forEach(el => el.textContent = t(el.dataset.i18n));
+  document.querySelectorAll("[data-i18n-ph]").forEach(el => el.placeholder = t(el.dataset.i18nPh));
+  document.querySelectorAll("[data-i18n-aria]").forEach(el => el.setAttribute("aria-label", t(el.dataset.i18nAria)));
+  $("langName").textContent = LANG_NAME[LANG];
+  $("langCode").textContent = LANG.toUpperCase();
+  document.querySelectorAll("#langMenu [data-lang]").forEach(b => b.setAttribute("aria-checked", b.dataset.lang === LANG));
+}
+const LANG_NAME = {ja: "日本語", en: "English"};
+function setLang(l){
+  closeLangMenu(true);
+  if (l === LANG || !T[l]) return;
+  LANG = l; store.set("lang", LANG);
+  applyLang();
+  buildProductSelect(); render();
+  if ($("sheet").classList.contains("open")) { buildSheet(); setProg(""); }
+}
+function openLangMenu(){
+  $("langMenu").hidden = false; $("langBtn").setAttribute("aria-expanded", "true");
+  ($("langMenu").querySelector('[aria-checked="true"]') || $("langMenu").querySelector("button")).focus();
+}
+function closeLangMenu(focusBtn){
+  if ($("langMenu").hidden) return;
+  $("langMenu").hidden = true; $("langBtn").setAttribute("aria-expanded", "false");
+  if (focusBtn) $("langBtn").focus();
+}
+$("langBtn").onclick = () => $("langMenu").hidden ? openLangMenu() : closeLangMenu(false);
+document.querySelectorAll("#langMenu [data-lang]").forEach(b => b.onclick = () => setLang(b.dataset.lang));
+document.addEventListener("click", e => { if (!$("langWrap").contains(e.target)) closeLangMenu(false); });
+$("langMenu").addEventListener("keydown", e => {
+  const items = [...$("langMenu").querySelectorAll("button")], i = items.indexOf(document.activeElement);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+  if (e.key === "Escape") { e.stopPropagation(); closeLangMenu(true); }
+  if (e.key === "Tab") closeLangMenu(false);
+});
 
 /* ---------- 列数（PC とスマホで別々に記憶） ---------- */
 const isNarrow = () => matchMedia("(max-width:820px)").matches;
@@ -625,83 +829,110 @@ function stepCols(d){
 $("cMinus").onclick = () => stepCols(-1);
 $("cPlus").onclick = () => stepCols(1);
 addEventListener("resize", applyCols);
-applyCols();
 
 /* ---------- 収録弾の選択 ---------- */
-function setProducts(list){
-  PRODUCTS = list; prodIdx = {}; prodName = {};
-  list.forEach((p, i) => { prodIdx[p.code] = i; prodName[p.code] = p.name; });
-}
+const noHigh = p => p.cached && !p.count;
 function buildSheet(){
-  const chosen = new Set(LOADED.length ? LOADED : store.get("sets", []));
+  document.querySelectorAll(".seg [data-ed]").forEach(b => {
+    const on = b.dataset.ed === sheetEd;
+    b.classList.toggle("on", on); b.setAttribute("aria-checked", on);
+  });
+  const P = PROD[sheetEd];
+  if (!P) { $("slist").innerHTML = `<p class="grp">${esc(t("loading"))}</p>`; return; }
+  const chosen = new Set(sheetEd === ED && LOADED.length ? LOADED : store.get("sets." + sheetEd, []));
   const groups = [];
-  PRODUCTS.forEach(p => {
+  P.list.forEach(p => {
     let g = groups.find(x => x.cat === p.cat);
     if (!g) groups.push(g = {cat: p.cat, items: []});
     g.items.push(p);
   });
-  $("slist").innerHTML = groups.map(g => `<div class="grp">${esc(g.cat || "その他")}</div>` + g.items.map(p => `
-    <label class="row${p.cached && !p.count ? " off" : ""}">
-      <input type="checkbox" value="${esc(p.code)}"${chosen.has(p.code) && !(p.cached && !p.count) ? " checked" : ""}${p.cached && !p.count ? " disabled" : ""}>
+  $("slist").innerHTML = groups.map(g => `<div class="grp">${esc(g.cat || t("other"))}</div>` + g.items.map(p => `
+    <label class="row${noHigh(p) ? " off" : ""}">
+      <input type="checkbox" value="${esc(p.code)}"${chosen.has(p.code) && !noHigh(p) ? " checked" : ""}${noHigh(p) ? " disabled" : ""}>
       <span class="nm">${esc(p.name)}</span>
-      <span class="st${p.cached && p.count ? " ok" : ""}">${p.cached ? (p.count ? (STATIC ? `${p.count}枚` : `取得済み ${p.count}枚<br>${esc(p.fetched_at)}`) : "ハイレアなし") : "未取得"}</span>
-      <span class="sub">${esc(p.code)}${p.date ? "｜" + esc(p.date) + " 発売" : ""}</span>
-    </label>`).join("")).join("") || `<p class="grp">弾の一覧を取得できませんでした</p>`;
+      <span class="st${p.cached && p.count ? " ok" : ""}">${p.cached ? (p.count ? (STATIC ? esc(t("stCount")(p.count)) : t("stSaved")(p.count, esc(p.fetched_at))) : esc(t("stNone"))) : esc(t("stNot"))}</span>
+      <span class="sub">${esc(p.code)}${p.date ? "｜" + esc(t("released")(p.date)) : ""}</span>
+    </label>`).join("")).join("") || `<p class="grp">${esc(t("listFail"))}</p>`;
 }
 const checks = () => [...$("slist").querySelectorAll("input[type=checkbox]")];
-document.querySelectorAll(".quick [data-q]").forEach(b => b.onclick = () => {
-  const q = b.dataset.q;
-  const latest = PRODUCTS.find(p => /BOOSTER/i.test(p.cat));
+function quickSelect(q){
+  const P = PROD[sheetEd]; if (!P) return;
+  const latest = P.list.find(p => /BOOSTER/i.test(p.cat) && !noHigh(p));
   checks().forEach(c => {
     if (c.disabled) return;
-    const p = PRODUCTS[prodIdx[c.value]];
+    const p = P.list[P.idx[c.value]];
     c.checked = q === "latest" ? (latest && p.code === latest.code)
               : q === "boosters" ? /BOOSTER/i.test(p.cat)
               : q === "cached" ? !!p.cached : false;
   });
-});
-function openSheet(){ buildSheet(); $("sheet").classList.add("open"); document.body.classList.add("lock"); setProg(STATIC && GENERATED ? `データ更新日時 ${GENERATED}` : ""); }
+}
+document.querySelectorAll(".quick [data-q]").forEach(b => b.onclick = () => quickSelect(b.dataset.q));
+async function switchSheetEd(ed){
+  if (busy || ed === sheetEd) return;
+  sheetEd = ed; buildSheet();
+  try {
+    await ensureProducts(ed);
+    buildSheet();
+    if (!store.get("sets." + ed, []).length && !(ed === ED && LOADED.length)) quickSelect("latest");
+    setProg(STATIC && GEN[ed] ? t("dataDate")(GEN[ed]) : "");
+  } catch(e) { setProg(t("listFail") + e.message, 0, true); }
+}
+document.querySelectorAll(".seg [data-ed]").forEach(b => b.onclick = () => switchSheetEd(b.dataset.ed));
+function openSheet(){
+  sheetEd = ED; buildSheet();
+  $("sheet").classList.add("open"); document.body.classList.add("lock");
+  setProg(STATIC && GEN[ED] ? t("dataDate")(GEN[ED]) : "");
+}
 function closeSheet(){ if (busy) return; $("sheet").classList.remove("open"); if (cur < 0) document.body.classList.remove("lock"); }
-function setProg(t, ratio, err){ $("prog").textContent = t; $("prog").classList.toggle("err", !!err); $("pbar").style.width = ((ratio || 0) * 100) + "%"; }
+function setProg(text, ratio, err){ $("prog").textContent = text; $("prog").classList.toggle("err", !!err); $("pbar").style.width = ((ratio || 0) * 100) + "%"; }
 $("openSets").onclick = openSheet;
 $("sClose").onclick = closeSheet;
 $("sheet").addEventListener("click", e => { if (e.target.id === "sheet") closeSheet(); });
 $("sRefresh").onclick = async () => {
-  setProg("公式サイトから弾の一覧を取得中…");
-  try { setProducts(await getProducts(true)); buildSheet(); setProg("弾の一覧を更新しました"); }
-  catch(e){ setProg("更新できませんでした：" + e.message, 0, true); }
+  setProg(t("refreshing"));
+  try { await ensureProducts(sheetEd, true); buildSheet(); setProg(t("refreshed")); }
+  catch(e){ setProg(t("refreshFail") + e.message, 0, true); }
 };
 $("sGo").onclick = async () => {
   const codes = checks().filter(c => c.checked).map(c => c.value);
-  if (!codes.length) { setProg("弾を1つ以上選んでください", 0, true); return; }
-  const ok = await loadSets(codes, $("refetch").checked);
+  if (!codes.length) { setProg(t("needOne"), 0, true); return; }
+  const ok = await loadSets(sheetEd, codes, $("refetch").checked);
   if (ok) { $("refetch").checked = false; closeSheet(); }
 };
 
-async function loadSets(codes, refetch){
+async function loadSets(ed, codes, refetch){
   busy = true; $("sGo").disabled = true;
   const failed = [];
+  const P = PROD[ed] || {list: [], idx: {}};
   for (let i = 0; i < codes.length; i++) {
-    const c = codes[i];
-    if (setData[c] && !refetch) continue;
-    const p = PRODUCTS[prodIdx[c]];
-    setProg(`${STATIC || (p && p.cached && !refetch) ? "読み込み中" : "公式サイトから取得中"}：${c}（${i + 1}/${codes.length}）`, i / codes.length);
+    const c = codes[i], key = ed + ":" + c;
+    if (setData[key] && !refetch) continue;
+    const p = P.list[P.idx[c]];
+    setProg(t("step")(STATIC || (p && p.cached && !refetch) ? t("reading") : t("fetching"), c, i + 1, codes.length), i / codes.length);
     try {
-      setData[c] = await getSet(c, refetch);
-      if (p) { p.cached = true; p.count = setData[c].cards.length; p.fetched_at = setData[c].fetched_at; }
-    } catch(e) { failed.push(c + "（" + e.message + "）"); }
+      setData[key] = await getSet(ed, c, refetch);
+      if (p) { p.cached = true; p.count = setData[key].cards.length; p.fetched_at = setData[key].fetched_at; }
+    } catch(e) { failed.push(c + (LANG === "ja" ? "（" + e.message + "）" : " (" + e.message + ")")); }
   }
   busy = false; $("sGo").disabled = false;
-  LOADED = codes.filter(c => setData[c]);
-  store.set("sets", LOADED);
-  CARDS = LOADED.flatMap(c => setData[c].cards).filter(c => ORDER.includes(c.rare));   // 対象外のレアリティは表示しない
+  ED = ed; store.set("ed", ED);
+  LOADED = codes.filter(c => setData[ed + ":" + c]);
+  store.set("sets." + ed, LOADED);
+  CARDS = LOADED.flatMap(c => setData[ed + ":" + c].cards).filter(c => ORDER.includes(c.rare));
   buildFilters(); render();
-  if (failed.length) { setProg("取得できなかった弾があります：" + failed.join("、"), 1, true); buildSheet(); return false; }
+  if (failed.length) { setProg(t("failed")(failed), 1, true); buildSheet(); return false; }
   setProg("", 1);
   return true;
 }
 
 /* ---------- 絞り込み ---------- */
+function buildProductSelect(){
+  const prev = $("product").value || store.get("product." + ED, "");
+  const P = PROD[ED] || {idx: {}, name: {}};
+  $("product").replaceChildren(new Option(t("allSets"), ""),
+    ...LOADED.slice().sort((a, b) => (P.idx[a] ?? 999) - (P.idx[b] ?? 999)).map(c => new Option(`${c}｜${P.name[c] || ""}`, c)));
+  $("product").value = LOADED.includes(prev) ? prev : "";
+}
 function buildFilters(){
   const counts = {};
   CARDS.forEach(c => counts[c.rare] = (counts[c.rare] || 0) + 1);
@@ -718,10 +949,8 @@ function buildFilters(){
     };
     return b;
   }));
-  const prev = $("product").value || store.get("product", "");
-  $("product").replaceChildren(new Option("選択中のすべての弾", ""),
-    ...LOADED.slice().sort((a, b) => (prodIdx[a] ?? 999) - (prodIdx[b] ?? 999)).map(c => new Option(`${c}｜${prodName[c] || ""}`, c)));
-  $("product").value = LOADED.includes(prev) ? prev : "";
+  $("product").value = "";
+  buildProductSelect();
   $("setCount").hidden = !LOADED.length; $("setCount").textContent = LOADED.length;
 }
 $("sort").value = store.get("sort", "new");
@@ -749,21 +978,24 @@ function showMore(){
 function render(){
   const q = $("q").value.trim().toLowerCase();
   const prod = $("product").value, sort = $("sort").value;
-  store.set("product", prod); store.set("sort", sort);
+  store.set("product." + ED, prod); store.set("sort", sort);
   view = CARDS.filter(c => active.has(c.rare)
       && (!prod || c.product === prod)
       && (!q || c.name.toLowerCase().includes(q) || c.no.toLowerCase().includes(q)));
+  const loc = LANG === "ja" ? "ja" : "en";
   view.sort({
     new:  (a, b) => pi(a) - pi(b) || a.no.localeCompare(b.no) || rank(a.rare) - rank(b.rare),
     rare: (a, b) => rank(a.rare) - rank(b.rare) || pi(a) - pi(b) || a.no.localeCompare(b.no),
-    name: (a, b) => a.name.localeCompare(b.name, "ja") || pi(a) - pi(b),
+    name: (a, b) => a.name.localeCompare(b.name, loc) || pi(a) - pi(b),
   }[sort]);
   $("grid").replaceChildren(); shown = 0; showMore();
   const em = $("empty");
   em.hidden = view.length > 0;
-  if (!LOADED.length) em.innerHTML = `表示する収録弾がまだ選ばれていません<br><button class="hbtn main" onclick="document.getElementById('openSets').click()">収録弾を選ぶ</button>`;
-  else em.textContent = "条件に合うカードがありません";
-  $("count").textContent = LOADED.length ? `${view.length}枚` : "";
+  if (!LOADED.length) {
+    em.innerHTML = `${esc(t("noSets"))}<br><button class="hbtn main" id="emptyPick">${esc(t("pickSets"))}</button>`;
+    $("emptyPick").onclick = openSheet;
+  } else em.textContent = t("noMatch");
+  $("count").textContent = LOADED.length ? `${t("edShort")[ED]} · ${t("count")(view.length)}` : "";
   const nf = (DEFAULT_ON.some(r => !active.has(r)) || active.has("S") ? 1 : 0) + (prod ? 1 : 0) + (q ? 1 : 0);
   $("fcount").hidden = !nf; $("fcount").textContent = nf;
 }
@@ -786,8 +1018,8 @@ function openCard(i, push){
   $("mRare").textContent = c.rare; $("mRare").style.setProperty("--c", COLOR[c.rare] || "#ccc");
   $("mName").textContent = c.name;
   $("mNo").textContent = c.no;
-  $("mProd").textContent = `収録 ${prodName[c.product] || c.product}`;
-  $("mLink").href = c.id ? `${BASE}/cardlist/?id=${encodeURIComponent(c.id)}` : `${BASE}/cardlist/`;
+  $("mProd").textContent = t("setOf")((PROD[ED] && PROD[ED].name[c.product]) || c.product);
+  $("mLink").href = c.id ? `${SITE[ED]}/cardlist/?id=${encodeURIComponent(c.id)}` : `${SITE[ED]}/cardlist/`;
   $("mPos").textContent = `${cur + 1} / ${view.length}`;
   [cur - 1, cur + 1].forEach(j => { const v = view[(j + view.length) % view.length]; if (v) { const im = new Image(); im.referrerPolicy = "no-referrer"; im.src = v.img; } });
   if (!$("modal").classList.contains("open")) {
@@ -816,10 +1048,10 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowRight") openCard(cur + 1);
 });
 let sx = null, sy = 0;                                         // スワイプで前後へ・下へで閉じる
-$("modal").addEventListener("touchstart", e => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; }, {passive: true});
+$("modal").addEventListener("touchstart", e => { const p = e.touches[0]; sx = p.clientX; sy = p.clientY; }, {passive: true});
 $("modal").addEventListener("touchend", e => {
   if (sx == null || cur < 0) return;
-  const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+  const p = e.changedTouches[0], dx = p.clientX - sx, dy = p.clientY - sy;
   sx = null;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) openCard(cur + (dx < 0 ? 1 : -1));
   else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeCard(false);
@@ -831,17 +1063,17 @@ if (STATIC) {
   $("refetch").closest("label").hidden = true;
   document.querySelector('.quick [data-q="cached"]').hidden = true;
 }
+applyLang(); applyCols();
 (async () => {
   render();
-  try { setProducts(await getProducts(false)); }
-  catch(e) { openSheet(); setProg("弾の一覧を取得できませんでした：" + e.message, 0, true); return; }
-  const saved = store.get("sets", []).filter(c => c in prodIdx);
-  if (saved.length) { await loadSets(saved, false); }
+  try { await ensureProducts(ED); }
+  catch(e) { openSheet(); setProg(t("listFail") + e.message, 0, true); return; }
+  const saved = store.get("sets." + ED, []).filter(c => c in PROD[ED].idx);
+  if (saved.length) { await loadSets(ED, saved, false); }
   else {
     openSheet();
-    const latest = PRODUCTS.find(p => /BOOSTER/i.test(p.cat));
-    checks().forEach(c => c.checked = !c.disabled && latest && c.value === latest.code);
-    setProg(STATIC ? "見たい弾にチェックを入れて「表示する」を押してください" : "見たい弾にチェックを入れて「表示する」を押してください（初回は1弾あたり数秒かかります）");
+    quickSelect("latest");
+    setProg(STATIC ? t("pick") : t("pickSrv"));
   }
 })();
 }
