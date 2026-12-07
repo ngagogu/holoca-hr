@@ -209,9 +209,9 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 {
 const STATIC = true;   // true = 公開用ページ（data/*.json を読む）
 const BASE = "https://hololive-official-cardgame.com";
-const ORDER = ["SEC","OUR","UR","HR","SY","OSR","SR","S"];
-const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",OSR:"#ff9f6e",SR:"#6ec8ff",S:"#b8c0cc"};
-const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","OSR","SR"];   // S は初期状態でオフ
+const ORDER = ["SEC","OUR","UR","HR","SY","SR","S"];
+const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",SR:"#6ec8ff",S:"#b8c0cc"};
+const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","SR"];   // S は初期状態でオフ
 const STEP = 120;                                              // 一度に描画する枚数
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
@@ -328,7 +328,7 @@ async function loadSets(codes, refetch){
   busy = false; $("sGo").disabled = false;
   LOADED = codes.filter(c => setData[c]);
   store.set("sets", LOADED);
-  CARDS = LOADED.flatMap(c => setData[c].cards);
+  CARDS = LOADED.flatMap(c => setData[c].cards).filter(c => ORDER.includes(c.rare));   // 対象外のレアリティは表示しない
   buildFilters(); render();
   if (failed.length) { setProg("取得できなかった弾があります：" + failed.join("、"), 1, true); buildSheet(); return false; }
   setProg("", 1);
