@@ -21,6 +21,9 @@ permissions:
   pages: write
   id-token: write
 
+env:
+  TZ: Asia/Tokyo
+
 concurrency:
   group: pages
   cancel-in-progress: false
