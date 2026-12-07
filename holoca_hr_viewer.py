@@ -756,7 +756,10 @@ const getSet = (ed, code, refresh) => STATIC
   : api(`api/set?ed=${ed}&code=${encodeURIComponent(code)}${refresh ? "&refresh=1" : ""}`);
 
 const PROD = {};                                 // 版ごとの弾の一覧 {list, idx, name}
+// 種類の並び順：ブースターパック → デッキ → その他（アクセサリーなど） → PRカード。同じ種類の中は新しい順のまま
+const catRank = cat => /BOOSTER/i.test(cat) ? 0 : /DECK/i.test(cat) ? 1 : /^PR|PROMO/i.test(cat) ? 3 : 2;
 function setProducts(ed, list){
+  list = list.map((p, i) => ({p, i})).sort((a, b) => catRank(a.p.cat) - catRank(b.p.cat) || a.i - b.i).map(x => x.p);
   const idx = {}, name = {};
   list.forEach((p, i) => { idx[p.code] = i; name[p.code] = p.name; });
   PROD[ed] = {list, idx, name};
