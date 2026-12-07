@@ -1,0 +1,841 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ホロカ ハイレア ビューア
+hololive OFFICIAL CARD GAME 公式カードリストのページソースから、選んだ収録弾の
+ハイレア（SEC / OUR / UR / HR / SY / OSR / SR / S）を抜き出して一覧表示するアプリです。
+PC で起動すると、PC のブラウザと同じ Wi-Fi のスマホのブラウザから使えます。
+
+使い方:
+  python holoca_hr_viewer.py          # PC だけで使う（ブラウザが自動で開きます）
+  python holoca_hr_viewer.py --lan    # スマホからも使う（表示された http://192.168.… をスマホで開く）
+  終了するときは、この黒い画面で Ctrl + C
+
+  画面右上の「収録弾」から見たい弾を選ぶと、その弾だけ公式サイトから取得します。
+  一度取得した弾は holoca_cache フォルダに保存され、次からは通信せずにすぐ表示されます。
+
+必要なもの: Python 3.8 以上（追加ライブラリ不要。Windows / Mac どちらでも動きます）
+画像そのものは保存せず、公式サイト上の画像を表示します。
+"""
+import argparse
+import datetime
+import html
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE = os.environ.get("HOLOCA_BASE", "https://hololive-official-cardgame.com")   # 試験用に差し替え可
+UA = "Mozilla/5.0 (compatible; holoca-hr-viewer/2.0; personal use)"
+RARITIES = ["SEC", "OUR", "UR", "HR", "SY", "OSR", "SR", "S"]
+WAIT_SEC = 0.6              # 公式サイトへの1リクエストごとの待ち時間（負荷を抑える）
+MAX_PAGES = 60              # 1弾あたりのページ数の上限（1ページ15枚）
+PRODUCTS_TTL = 12 * 3600    # 弾の一覧を取り直す間隔（秒）
+DEFAULT_PORT = 8765
+
+HERE = Path(__file__).resolve().parent
+CACHE_DIR = HERE / "holoca_cache"
+SET_DIR = CACHE_DIR / "sets"
+PRODUCTS_FILE = CACHE_DIR / "products.json"
+
+
+def use_cache_dir(path):
+    """キャッシュの置き場所を切り替える（公開用ページの書き出しで使う）"""
+    global CACHE_DIR, SET_DIR, PRODUCTS_FILE
+    CACHE_DIR = Path(path)
+    SET_DIR = CACHE_DIR / "sets"
+    PRODUCTS_FILE = CACHE_DIR / "products.json"
+CODE_RE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
+FETCH_LOCK = threading.Lock()   # 公式サイトへは同時に1本だけ
+
+
+# ================================================================ 公式サイトから取得
+def fetch(url, retries=3):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "ja"})
+    for i in range(retries):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read().decode("utf-8", errors="replace")
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if i == retries - 1:
+                raise
+            print(f"  通信エラー（{e}）。再試行します…", file=sys.stderr)
+            time.sleep(2 * (i + 1))
+    return ""
+
+
+PRODUCT_RE = re.compile(
+    r'href="/cardlist/cardsearch/\?expansion=([^"&]+)".*?'
+    r'<div class="cat[^"]*">(.*?)</div>.*?'
+    r'<div class="name[^"]*">(.*?)</div>(.*?)</a>',
+    re.S,
+)
+DATE_RE = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日")
+ITEM_RE = re.compile(
+    r'<li class="object-fit-img[^"]*">\s*<a href="([^"]+)">\s*'
+    r'<img src="([^"]+)"[^>]*?alt="([^"]*)"',
+    re.S,
+)
+RARE_RE = re.compile(r"_([A-Za-z]+)(?:_\d+)?\.(?:png|jpe?g|webp)$")
+
+
+def strip_tags(s):
+    return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+
+
+def parse_products(page_html):
+    """カードリストTOPから収録弾（商品）の一覧を新しい順で取り出す"""
+    products, seen = [], set()
+    for code, cat, name, rest in PRODUCT_RE.findall(page_html):
+        code = html.unescape(code)
+        if code in seen or not CODE_RE.match(code):
+            continue
+        seen.add(code)
+        m = DATE_RE.search(rest)
+        products.append({
+            "code": code,
+            "cat": strip_tags(cat),
+            "name": strip_tags(name),
+            "date": f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else "",
+        })
+    return products
+
+
+def parse_items(fragment):
+    """検索結果（cardsearch_ex）の断片から カード画像・名前・詳細ID・レアリティ を取り出す"""
+    items = []
+    for href, src, alt in ITEM_RE.findall(fragment):
+        src = html.unescape(src)
+        if src.startswith("/"):
+            src = BASE + src
+        file = src.rsplit("/", 1)[-1]
+        m_id = re.search(r"[?&]id=(\d+)", html.unescape(href))
+        m_no = re.match(r"([A-Za-z0-9]+-\d+)", file)
+        m_r = RARE_RE.search(file)
+        items.append({
+            "img": src,
+            "name": html.unescape(alt).strip(),
+            "id": m_id.group(1) if m_id else "",
+            "product": src.rsplit("/", 2)[-2],       # 収録弾（画像フォルダ）
+            "no": m_no.group(1) if m_no else file,   # カード番号
+            "rare": m_r.group(1).upper() if m_r else "?",
+        })
+    return items
+
+
+def fetch_set(code):
+    """1つの収録弾のハイレアをすべて取得する"""
+    rare_q = "&".join(f"rare%5B{i}%5D={r}" for i, r in enumerate(RARITIES))
+    cards, seen = [], set()
+    for page in range(1, MAX_PAGES + 1):
+        url = (f"{BASE}/cardlist/cardsearch_ex?keyword=&expansion_name={urllib.parse.quote(code)}"
+               f"&{rare_q}&view=image&page={page}")
+        items = parse_items(fetch(url))
+        if not items:           # 最終ページを超えると通常ページ（カード無し）が返る
+            break
+        for it in items:
+            if it["img"] not in seen and it["rare"] in RARITIES:
+                seen.add(it["img"])
+                it["product"] = code
+                cards.append(it)
+        print(f"  {code}: {page}ページ目（計{len(cards)}枚）")
+        time.sleep(WAIT_SEC)
+    return cards
+
+
+# ================================================================ キャッシュ
+def now_str():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def write_json(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def get_products(refresh=False):
+    data = read_json(PRODUCTS_FILE)
+    stale = not data or time.time() - data.get("ts", 0) > PRODUCTS_TTL
+    if refresh or stale:
+        try:
+            with FETCH_LOCK:
+                print("弾の一覧を取得中…")
+                items = parse_products(fetch(f"{BASE}/cardlist/"))
+            if items:
+                data = {"ts": time.time(), "items": items}
+                write_json(PRODUCTS_FILE, data)
+        except Exception as e:
+            if not data:
+                raise
+            print(f"  弾の一覧を更新できませんでした（保存済みの一覧を使います）: {e}", file=sys.stderr)
+    out = []
+    for p in data["items"]:
+        s = read_json(SET_DIR / f"{p['code']}.json")
+        out.append({**p, "cached": bool(s), "count": len(s["cards"]) if s else 0,
+                    "fetched_at": s["fetched_at"] if s else ""})
+    return out
+
+
+def get_set(code, refresh=False):
+    if not CODE_RE.match(code or ""):
+        raise ValueError("弾コードが正しくありません")
+    known = {p["code"] for p in (read_json(PRODUCTS_FILE) or {}).get("items", [])}
+    if code not in known:
+        raise ValueError(f"{code} は公式の弾一覧にありません")
+    path = SET_DIR / f"{code}.json"
+    data = None if refresh else read_json(path)
+    if data is None:
+        with FETCH_LOCK:
+            print(f"{code} を取得中…")
+            data = {"code": code, "fetched_at": now_str(), "cards": fetch_set(code)}
+        write_json(path, data)
+        print(f"  {code}: {len(data['cards'])}枚を保存しました")
+    return data
+
+
+# ================================================================ 公開用ページ（GitHub Pages など）の書き出し
+def build_site(out_dir, full=False, recent_days=120):
+    """
+    スマホからURLで見られる静的なページを out_dir に書き出す。
+      out_dir/index.html          … ビューア
+      out_dir/data/index.json     … 弾の一覧（枚数・取得日時つき）
+      out_dir/data/sets/<弾>.json … 弾ごとのカード
+    すでにある弾のデータは使い回し、新しい弾と発売から recent_days 日以内の弾だけ取り直す。
+    full=True なら全弾を取り直す。
+    """
+    out = Path(out_dir).resolve()
+    use_cache_dir(out / "data")
+    items = get_products(refresh=True)
+    today = datetime.date.today()
+    fetched = 0
+    for p in items:
+        recent = True
+        if p["date"]:
+            try:
+                recent = (today - datetime.date.fromisoformat(p["date"])).days <= recent_days
+            except ValueError:
+                recent = True
+        if full or not p["cached"] or recent:
+            try:
+                get_set(p["code"], refresh=True)
+                fetched += 1
+            except Exception as e:     # 1弾の失敗で全体を止めない（前回のデータを残す）
+                print(f"  {p['code']} を取得できませんでした: {e}", file=sys.stderr)
+    items = get_products()
+    write_json(CACHE_DIR / "index.json", {"generated_at": now_str(), "items": items})
+    (out / "index.html").write_text(
+        APP_HTML.replace("/*__STATIC__*/false", "true"), encoding="utf-8", newline="\n")
+    total = sum(p["count"] for p in items)
+    print(f"\n{len(items)}弾（うち{fetched}弾を取得）・計{total}枚を書き出しました → {out}")
+
+
+# ================================================================ 画面（ローカルサーバ）
+class Handler(BaseHTTPRequestHandler):
+    server_version = "holoca-hr-viewer"
+
+    def _send(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj):
+        self._send(200, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _text(self, code, msg):
+        self._send(code, msg.encode("utf-8"), "text/plain; charset=utf-8")
+
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        qs = urllib.parse.parse_qs(u.query)
+        refresh = qs.get("refresh") == ["1"]
+        try:
+            if u.path in ("/", "/index.html"):
+                self._send(200, APP_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            elif u.path == "/api/products":
+                self._json(get_products(refresh))
+            elif u.path == "/api/set":
+                self._json(get_set((qs.get("code") or [""])[0], refresh))
+            else:
+                self._text(404, "見つかりません")
+        except ValueError as e:
+            self._text(400, str(e))
+        except Exception as e:
+            self._text(502, f"公式サイトから取得できませんでした（{e}）")
+
+    def log_message(self, fmt, *args):
+        pass    # アクセスログは出さない
+
+
+def lan_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))       # 実際には送信しない（経路の確認だけ）
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
+def main():
+    try:
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except AttributeError:
+        pass
+    ap = argparse.ArgumentParser(description="ホロカ公式カードリストから、選んだ弾のハイレアを一覧表示します")
+    ap.add_argument("--lan", action="store_true", help="同じWi-Fiのスマホからも開けるようにする")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"使うポート番号（既定 {DEFAULT_PORT}）")
+    ap.add_argument("--no-open", action="store_true", help="起動時にブラウザを開かない")
+    ap.add_argument("--build-site", metavar="DIR", help="スマホ用の公開ページを DIR に書き出して終了する")
+    ap.add_argument("--all", action="store_true", help="--build-site で全弾を取り直す")
+    args = ap.parse_args()
+
+    if args.build_site:
+        build_site(args.build_site, full=args.all)
+        return
+
+    host = "0.0.0.0" if args.lan else "127.0.0.1"
+    httpd = None
+    for port in range(args.port, args.port + 10):
+        try:
+            httpd = ThreadingHTTPServer((host, port), Handler)
+            break
+        except OSError:
+            continue
+    if httpd is None:
+        sys.exit(f"ポート {args.port}〜{args.port + 9} がすべて使用中です。--port で別の番号を指定してください。")
+    port = httpd.server_address[1]
+
+    local_url = f"http://localhost:{port}/"
+    print("=" * 56)
+    print(" ホロカ ハイレア ビューア を起動しました")
+    print(f"  PC で開く     : {local_url}")
+    if args.lan:
+        ip = lan_ip()
+        if ip:
+            print(f"  スマホで開く  : http://{ip}:{port}/   （PC と同じ Wi-Fi で）")
+        print("  ※ 初回は Windows のファイアウォール確認が出たら「プライベートネットワーク」を許可してください")
+    else:
+        print("  スマホからも使うときは --lan を付けて起動してください")
+    print("  終了するには Ctrl + C")
+    print("=" * 56)
+    if not args.no_open:
+        threading.Timer(0.8, lambda: webbrowser.open(local_url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n終了しました")
+    finally:
+        httpd.server_close()
+
+
+APP_HTML = r"""<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0f1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ホロカHR">
+<title>ホロカ ハイレア ビューア</title>
+<style>
+:root{
+  --bg:#0f1117;--panel:#1a1e29;--panel2:#222736;--line:#2c3242;--text:#eceef3;--sub:#9ea6b8;--accent:#46c3ff;--ok:#5fd39a;--ng:#ff7a7a;
+  --cols:6;
+  --sl:env(safe-area-inset-left,0px);--sr:env(safe-area-inset-right,0px);
+  --st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);
+}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);overflow-x:clip;
+  font:15px/1.5 "Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Meiryo",system-ui,sans-serif}
+body.lock{overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+select:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* ヘッダー */
+header{position:sticky;top:0;z-index:5;background:rgba(15,17,23,.95);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);
+  padding:calc(10px + var(--st)) calc(16px + var(--sr)) 10px calc(16px + var(--sl))}
+.top{display:flex;align-items:center;gap:8px}
+h1{font-size:17px;margin:0 6px 0 0;letter-spacing:.03em;white-space:nowrap}
+.count{margin-left:auto;font-size:13px;color:var(--sub);white-space:nowrap}
+.hbtn{height:36px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:var(--panel);font-size:13px;white-space:nowrap}
+.hbtn.main{background:var(--accent);border-color:var(--accent);color:#06121b;font-weight:700}
+.hbtn b{display:inline-block;min-width:18px;margin-left:4px;border-radius:9px;background:var(--accent);color:#08131c;font-size:11px;padding:0 5px}
+.hbtn.main b{background:#06121b;color:var(--accent)}
+.ftoggle{display:none}
+.controls{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:10px}
+.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;min-height:34px;border:1px solid var(--line);background:var(--panel);color:var(--sub);border-radius:999px;
+  padding:0 12px;font-size:13px;font-weight:700;user-select:none}
+.chip.on{color:#111;background:var(--c,#ccc);border-color:var(--c,#ccc)}
+.chip small{font-weight:400;opacity:.75;margin-left:4px;font-size:11px}
+select,input[type=search]{height:36px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:0 10px;font-size:14px}
+#product{max-width:340px}
+input[type=search]{width:210px}
+.cols{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--sub)}
+.cols button{width:34px;height:34px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-size:16px}
+.cols span{min-width:1.4em;text-align:center}
+
+/* 一覧 */
+main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(--sl))}
+.grid{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:16px 14px;max-width:1600px;margin:0 auto}
+.card{display:block;width:100%;cursor:zoom-in;background:none;border:0;padding:0;text-align:left}
+.imgbox{aspect-ratio:63/88;border-radius:9px;overflow:hidden;background:var(--panel);box-shadow:0 2px 10px rgba(0,0,0,.4);transition:transform .15s}
+@media (hover:hover){.card:hover .imgbox{transform:translateY(-3px)}}
+.imgbox img{width:100%;height:100%;object-fit:cover;display:block}
+.cap{display:flex;gap:6px;align-items:center;margin-top:6px;font-size:12px;line-height:1.3}
+.cap .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{flex:none;font-size:10px;font-weight:800;padding:1px 6px;border-radius:4px;color:#111;background:var(--c,#ccc)}
+.no{color:var(--sub);font-size:11px;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.empty{color:var(--sub);text-align:center;padding:60px 16px}
+.empty button{margin-top:14px}
+.more{display:block;margin:24px auto 0;height:44px;padding:0 28px;border-radius:22px;border:1px solid var(--line);background:var(--panel)}
+</style>
+</head>
+<body>
+<header id="hdr">
+  <div class="top">
+    <h1>ホロカ ハイレア</h1>
+    <span class="count" id="count"></span>
+    <button class="hbtn main" id="openSets">収録弾<b id="setCount" hidden></b></button>
+    <button class="hbtn ftoggle" id="ftoggle" aria-expanded="false" aria-controls="controls">絞り込み<b id="fcount" hidden></b></button>
+  </div>
+  <div class="controls" id="controls">
+    <div class="chips" id="chips"></div>
+    <select id="product" aria-label="表示する弾"><option value="">選択中のすべての弾</option></select>
+    <select id="sort" aria-label="並び順">
+      <option value="new">新しい弾順</option>
+      <option value="rare">レアリティ順</option>
+      <option value="name">名前順</option>
+    </select>
+    <input type="search" id="q" placeholder="名前・カード番号で検索" enterkeyhint="search" aria-label="検索">
+    <div class="cols">列数 <button id="cMinus" aria-label="列を減らす">−</button><span id="cVal"></span><button id="cPlus" aria-label="列を増やす">＋</button></div>
+  </div>
+</header>
+
+<main>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="empty" hidden></div>
+  <button class="more" id="more" hidden>さらに表示</button>
+</main>
+
+<!-- 収録弾の選択 -->
+<style>
+.sheet{position:fixed;inset:0;z-index:20;display:none;background:rgba(5,6,10,.7);align-items:center;justify-content:center;padding:24px}
+.sheet.open{display:flex}
+.sbox{width:min(680px,100%);max-height:min(86vh,900px);display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.shead{display:flex;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.shead h2{font-size:16px;margin:0}
+.shead .x{margin-left:auto;width:40px;height:40px;border:0;background:none;font-size:26px}
+.quick{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.quick button{height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:12px}
+.slist{overflow-y:auto;padding:4px 0 8px;-webkit-overflow-scrolling:touch}
+.grp{padding:12px 16px 4px;font-size:11px;font-weight:700;color:var(--sub);letter-spacing:.06em}
+.row{display:grid;grid-template-columns:24px 1fr auto;gap:2px 10px;align-items:center;padding:9px 16px;cursor:pointer}
+.row:hover{background:var(--panel2)}
+.row.off{opacity:.45;cursor:default}
+.row input{width:20px;height:20px;accent-color:var(--accent);margin:0;grid-row:span 2}
+.row .nm{font-size:14px;line-height:1.35}
+.row .sub{grid-column:2;font-size:11px;color:var(--sub)}
+.row .st{grid-row:span 2;font-size:11px;color:var(--sub);text-align:right;white-space:nowrap}
+.row .st.ok{color:var(--ok)}
+.sfoot{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 16px calc(12px + var(--sb));border-top:1px solid var(--line);background:var(--panel)}
+.sfoot label{font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px}
+.sfoot .go{margin-left:auto;height:44px;padding:0 22px;border-radius:10px;border:0;background:var(--accent);color:#06121b;font-weight:800}
+.prog{width:100%;font-size:12px;color:var(--sub);min-height:1.2em}
+.prog.err{color:var(--ng)}
+.bar{height:4px;width:100%;background:var(--panel2);border-radius:2px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+</style>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sTitle">
+  <div class="sbox">
+    <div class="shead"><h2 id="sTitle">表示する収録弾を選ぶ</h2><button class="x" id="sClose" aria-label="閉じる">×</button></div>
+    <div class="quick">
+      <button data-q="latest">最新のブースター</button>
+      <button data-q="boosters">ブースターすべて</button>
+      <button data-q="cached">取得済みすべて</button>
+      <button data-q="none">選択を解除</button>
+      <button id="sRefresh">弾の一覧を更新</button>
+    </div>
+    <div class="slist" id="slist"><p class="grp">読み込み中…</p></div>
+    <div class="sfoot">
+      <div class="bar"><i id="pbar"></i></div>
+      <div class="prog" id="prog"></div>
+      <label><input type="checkbox" id="refetch"> 取得済みの弾も公式から取り直す</label>
+      <button class="go" id="sGo">表示する</button>
+    </div>
+  </div>
+</div>
+
+<!-- 拡大表示 -->
+<style>
+.modal{position:fixed;inset:0;z-index:10;display:none;background:rgba(5,6,10,.94);
+  align-items:center;justify-content:center;gap:28px;
+  padding:calc(56px + var(--st)) calc(72px + var(--sr)) calc(24px + var(--sb)) calc(72px + var(--sl));touch-action:pan-y}
+.modal.open{display:flex}
+.modal .pic{height:min(86vh,820px);aspect-ratio:63/88;max-width:60vw}
+.modal .pic img{width:100%;height:100%;object-fit:contain;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.6);user-select:none;-webkit-user-drag:none}
+.info{width:280px}
+.info h2{font-size:21px;margin:8px 0 6px;line-height:1.3}
+.info p{margin:4px 0;color:var(--sub);font-size:13px}
+.info a{color:var(--accent);display:inline-block;padding:8px 0}
+.hint{font-size:11px}
+.nav{position:fixed;top:50%;transform:translateY(-50%);background:rgba(255,255,255,.08);border:0;font-size:30px;width:52px;height:72px;border-radius:12px}
+.nav.prev{left:calc(10px + var(--sl))}.nav.next{right:calc(10px + var(--sr))}
+.close{position:fixed;top:calc(8px + var(--st));right:calc(10px + var(--sr));width:44px;height:44px;background:none;border:0;font-size:30px}
+.pos{position:fixed;top:calc(18px + var(--st));left:calc(18px + var(--sl));font-size:13px;color:var(--sub)}
+
+/* スマホ・タブレット */
+@media (max-width:820px){
+  .ftoggle{display:inline-block}
+  .controls{display:none}
+  header.show .controls{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  header.show .chips{grid-column:1/-1}
+  header.show #product,header.show input[type=search]{grid-column:1/-1;width:100%;max-width:none;font-size:16px}
+  header.show select{width:100%;font-size:16px}
+  header.show #product{order:1}header.show input[type=search]{order:2}header.show #sort{order:3}header.show .cols{order:4;justify-content:flex-end}
+  .modal{background:rgba(5,6,10,.98)}
+  h1{font-size:15px}
+  main{padding-top:12px}
+  .grid{gap:12px 10px}
+  .sheet{padding:0;align-items:stretch}
+  .sbox{max-height:none;height:100%;border-radius:0;border:0;padding-top:var(--st)}
+  .modal{flex-direction:column;gap:10px;padding:calc(52px + var(--st)) calc(12px + var(--sr)) calc(84px + var(--sb)) calc(12px + var(--sl))}
+  .modal .pic{height:auto;width:min(92vw,calc((100dvh - 230px) * 63 / 88));max-width:none}
+  .info{width:min(92vw,420px);text-align:center}
+  .info h2{font-size:18px;margin:4px 0}
+  .info p{display:inline;margin:0 4px}
+  .hint{display:none!important}
+  .nav{top:auto;bottom:calc(14px + var(--sb));transform:none;height:52px;width:calc(50% - 22px)}
+  .nav.prev{left:calc(14px + var(--sl))}.nav.next{right:calc(14px + var(--sr))}
+}
+@media (max-width:380px){h1{display:none}}
+</style>
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="mName">
+  <span class="pos" id="mPos"></span>
+  <button class="close" id="mClose" aria-label="閉じる">×</button>
+  <button class="nav prev" id="mPrev" aria-label="前のカード">‹</button>
+  <div class="pic"><img id="mImg" alt="" referrerpolicy="no-referrer"></div>
+  <div class="info">
+    <span class="badge" id="mRare"></span>
+    <h2 id="mName"></h2>
+    <p id="mNo"></p>
+    <p id="mProd"></p>
+    <div><a id="mLink" target="_blank" rel="noopener noreferrer">公式のカード詳細 ↗</a></div>
+    <p class="hint">← → で切り替え／Esc で閉じる</p>
+  </div>
+  <button class="nav next" id="mNext" aria-label="次のカード">›</button>
+</div>
+
+<script>
+{
+const STATIC = /*__STATIC__*/false;   // true = 公開用ページ（data/*.json を読む）
+const BASE = "https://hololive-official-cardgame.com";
+const ORDER = ["SEC","OUR","UR","HR","SY","OSR","SR","S"];
+const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",OSR:"#ff9f6e",SR:"#6ec8ff",S:"#b8c0cc"};
+const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","OSR","SR"];   // S は初期状態でオフ
+const STEP = 120;                                              // 一度に描画する枚数
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+const store = {
+  get(k, d){ try { const v = localStorage.getItem("holocaHR." + k); return v == null ? d : JSON.parse(v); } catch(e){ return d; } },
+  set(k, v){ try { localStorage.setItem("holocaHR." + k, JSON.stringify(v)); } catch(e){} }
+};
+async function api(path){
+  const r = await fetch(path, {cache: STATIC ? "no-cache" : "no-store"});
+  if (!r.ok) throw new Error(STATIC ? ("データを読み込めませんでした（" + r.status + "）") : ((await r.text()) || ("HTTP " + r.status)));
+  return r.json();
+}
+let GENERATED = "";
+async function getProducts(refresh){
+  if (!STATIC) return api("api/products" + (refresh ? "?refresh=1" : ""));
+  const d = await api("data/index.json");
+  GENERATED = d.generated_at || "";
+  return d.items;
+}
+const getSet = (code, refresh) => STATIC
+  ? api(`data/sets/${encodeURIComponent(code)}.json`)
+  : api(`api/set?code=${encodeURIComponent(code)}${refresh ? "&refresh=1" : ""}`);
+
+let PRODUCTS = [], prodIdx = {}, prodName = {};
+let CARDS = [], LOADED = [];
+const setData = {};
+const active = new Set(store.get("rare", DEFAULT_ON).filter(r => ORDER.includes(r)));
+let view = [], shown = 0, cur = -1, busy = false;
+const rank = r => { const i = ORDER.indexOf(r); return i < 0 ? 99 : i; };
+const pi = c => (c.product in prodIdx) ? prodIdx[c.product] : 999;
+
+/* ---------- 列数（PC とスマホで別々に記憶） ---------- */
+const isNarrow = () => matchMedia("(max-width:820px)").matches;
+const colKey = () => isNarrow() ? "colsM" : "colsP";
+const colDef = () => isNarrow() ? (innerWidth < 500 ? 2 : 3) : Math.max(3, Math.min(8, Math.round(innerWidth / 210)));
+function applyCols(){
+  const n = store.get(colKey(), colDef());
+  document.documentElement.style.setProperty("--cols", n);
+  $("cVal").textContent = n;
+}
+function stepCols(d){
+  const max = isNarrow() ? 5 : 10;
+  store.set(colKey(), Math.max(1, Math.min(max, store.get(colKey(), colDef()) + d))); applyCols();
+}
+$("cMinus").onclick = () => stepCols(-1);
+$("cPlus").onclick = () => stepCols(1);
+addEventListener("resize", applyCols);
+applyCols();
+
+/* ---------- 収録弾の選択 ---------- */
+function setProducts(list){
+  PRODUCTS = list; prodIdx = {}; prodName = {};
+  list.forEach((p, i) => { prodIdx[p.code] = i; prodName[p.code] = p.name; });
+}
+function buildSheet(){
+  const chosen = new Set(LOADED.length ? LOADED : store.get("sets", []));
+  const groups = [];
+  PRODUCTS.forEach(p => {
+    let g = groups.find(x => x.cat === p.cat);
+    if (!g) groups.push(g = {cat: p.cat, items: []});
+    g.items.push(p);
+  });
+  $("slist").innerHTML = groups.map(g => `<div class="grp">${esc(g.cat || "その他")}</div>` + g.items.map(p => `
+    <label class="row${p.cached && !p.count ? " off" : ""}">
+      <input type="checkbox" value="${esc(p.code)}"${chosen.has(p.code) && !(p.cached && !p.count) ? " checked" : ""}${p.cached && !p.count ? " disabled" : ""}>
+      <span class="nm">${esc(p.name)}</span>
+      <span class="st${p.cached && p.count ? " ok" : ""}">${p.cached ? (p.count ? (STATIC ? `${p.count}枚` : `取得済み ${p.count}枚<br>${esc(p.fetched_at)}`) : "ハイレアなし") : "未取得"}</span>
+      <span class="sub">${esc(p.code)}${p.date ? "｜" + esc(p.date) + " 発売" : ""}</span>
+    </label>`).join("")).join("") || `<p class="grp">弾の一覧を取得できませんでした</p>`;
+}
+const checks = () => [...$("slist").querySelectorAll("input[type=checkbox]")];
+document.querySelectorAll(".quick [data-q]").forEach(b => b.onclick = () => {
+  const q = b.dataset.q;
+  const latest = PRODUCTS.find(p => /BOOSTER/i.test(p.cat));
+  checks().forEach(c => {
+    if (c.disabled) return;
+    const p = PRODUCTS[prodIdx[c.value]];
+    c.checked = q === "latest" ? (latest && p.code === latest.code)
+              : q === "boosters" ? /BOOSTER/i.test(p.cat)
+              : q === "cached" ? !!p.cached : false;
+  });
+});
+function openSheet(){ buildSheet(); $("sheet").classList.add("open"); document.body.classList.add("lock"); setProg(STATIC && GENERATED ? `データ更新日時 ${GENERATED}` : ""); }
+function closeSheet(){ if (busy) return; $("sheet").classList.remove("open"); if (cur < 0) document.body.classList.remove("lock"); }
+function setProg(t, ratio, err){ $("prog").textContent = t; $("prog").classList.toggle("err", !!err); $("pbar").style.width = ((ratio || 0) * 100) + "%"; }
+$("openSets").onclick = openSheet;
+$("sClose").onclick = closeSheet;
+$("sheet").addEventListener("click", e => { if (e.target.id === "sheet") closeSheet(); });
+$("sRefresh").onclick = async () => {
+  setProg("公式サイトから弾の一覧を取得中…");
+  try { setProducts(await getProducts(true)); buildSheet(); setProg("弾の一覧を更新しました"); }
+  catch(e){ setProg("更新できませんでした：" + e.message, 0, true); }
+};
+$("sGo").onclick = async () => {
+  const codes = checks().filter(c => c.checked).map(c => c.value);
+  if (!codes.length) { setProg("弾を1つ以上選んでください", 0, true); return; }
+  const ok = await loadSets(codes, $("refetch").checked);
+  if (ok) { $("refetch").checked = false; closeSheet(); }
+};
+
+async function loadSets(codes, refetch){
+  busy = true; $("sGo").disabled = true;
+  const failed = [];
+  for (let i = 0; i < codes.length; i++) {
+    const c = codes[i];
+    if (setData[c] && !refetch) continue;
+    const p = PRODUCTS[prodIdx[c]];
+    setProg(`${STATIC || (p && p.cached && !refetch) ? "読み込み中" : "公式サイトから取得中"}：${c}（${i + 1}/${codes.length}）`, i / codes.length);
+    try {
+      setData[c] = await getSet(c, refetch);
+      if (p) { p.cached = true; p.count = setData[c].cards.length; p.fetched_at = setData[c].fetched_at; }
+    } catch(e) { failed.push(c + "（" + e.message + "）"); }
+  }
+  busy = false; $("sGo").disabled = false;
+  LOADED = codes.filter(c => setData[c]);
+  store.set("sets", LOADED);
+  CARDS = LOADED.flatMap(c => setData[c].cards);
+  buildFilters(); render();
+  if (failed.length) { setProg("取得できなかった弾があります：" + failed.join("、"), 1, true); buildSheet(); return false; }
+  setProg("", 1);
+  return true;
+}
+
+/* ---------- 絞り込み ---------- */
+function buildFilters(){
+  const counts = {};
+  CARDS.forEach(c => counts[c.rare] = (counts[c.rare] || 0) + 1);
+  $("chips").replaceChildren(...ORDER.map(r => {
+    const b = document.createElement("button");
+    b.className = "chip" + (active.has(r) ? " on" : "");
+    b.style.setProperty("--c", COLOR[r]);
+    b.setAttribute("aria-pressed", active.has(r));
+    b.innerHTML = `${r}<small>${counts[r] || 0}</small>`;
+    b.onclick = () => {
+      active.has(r) ? active.delete(r) : active.add(r);
+      b.classList.toggle("on", active.has(r)); b.setAttribute("aria-pressed", active.has(r));
+      store.set("rare", [...active]); render();
+    };
+    return b;
+  }));
+  const prev = $("product").value || store.get("product", "");
+  $("product").replaceChildren(new Option("選択中のすべての弾", ""),
+    ...LOADED.slice().sort((a, b) => (prodIdx[a] ?? 999) - (prodIdx[b] ?? 999)).map(c => new Option(`${c}｜${prodName[c] || ""}`, c)));
+  $("product").value = LOADED.includes(prev) ? prev : "";
+  $("setCount").hidden = !LOADED.length; $("setCount").textContent = LOADED.length;
+}
+$("sort").value = store.get("sort", "new");
+
+/* ---------- 一覧 ---------- */
+function cardEl(c, i){
+  const el = document.createElement("button");
+  el.className = "card"; el.dataset.i = i;
+  el.innerHTML = `<div class="imgbox"><img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt=""></div>
+    <div class="cap"><span class="badge"></span><span class="nm"></span></div><div class="no"></div>`;
+  const img = el.querySelector("img"); img.src = c.img; img.alt = c.name;
+  const bd = el.querySelector(".badge"); bd.textContent = c.rare; bd.style.setProperty("--c", COLOR[c.rare] || "#ccc");
+  el.querySelector(".nm").textContent = c.name;
+  el.querySelector(".no").textContent = `${c.no}｜${c.product}`;
+  return el;
+}
+function showMore(){
+  const frag = document.createDocumentFragment();
+  const end = Math.min(view.length, shown + STEP);
+  for (let i = shown; i < end; i++) frag.appendChild(cardEl(view[i], i));
+  $("grid").appendChild(frag);
+  shown = end;
+  $("more").hidden = shown >= view.length;
+}
+function render(){
+  const q = $("q").value.trim().toLowerCase();
+  const prod = $("product").value, sort = $("sort").value;
+  store.set("product", prod); store.set("sort", sort);
+  view = CARDS.filter(c => active.has(c.rare)
+      && (!prod || c.product === prod)
+      && (!q || c.name.toLowerCase().includes(q) || c.no.toLowerCase().includes(q)));
+  view.sort({
+    new:  (a, b) => pi(a) - pi(b) || a.no.localeCompare(b.no) || rank(a.rare) - rank(b.rare),
+    rare: (a, b) => rank(a.rare) - rank(b.rare) || pi(a) - pi(b) || a.no.localeCompare(b.no),
+    name: (a, b) => a.name.localeCompare(b.name, "ja") || pi(a) - pi(b),
+  }[sort]);
+  $("grid").replaceChildren(); shown = 0; showMore();
+  const em = $("empty");
+  em.hidden = view.length > 0;
+  if (!LOADED.length) em.innerHTML = `表示する収録弾がまだ選ばれていません<br><button class="hbtn main" onclick="document.getElementById('openSets').click()">収録弾を選ぶ</button>`;
+  else em.textContent = "条件に合うカードがありません";
+  $("count").textContent = LOADED.length ? `${view.length}枚` : "";
+  const nf = (DEFAULT_ON.some(r => !active.has(r)) || active.has("S") ? 1 : 0) + (prod ? 1 : 0) + (q ? 1 : 0);
+  $("fcount").hidden = !nf; $("fcount").textContent = nf;
+}
+$("more").onclick = showMore;
+new IntersectionObserver(es => { if (es[0].isIntersecting && !$("more").hidden) showMore(); }, {rootMargin: "600px"}).observe($("more"));
+$("grid").addEventListener("click", e => { const b = e.target.closest(".card"); if (b) openCard(+b.dataset.i, true); });
+let qTimer;
+$("q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(render, 200); });
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") e.target.blur(); });
+$("product").addEventListener("change", render);
+$("sort").addEventListener("change", render);
+$("ftoggle").onclick = () => $("ftoggle").setAttribute("aria-expanded", $("hdr").classList.toggle("show"));
+
+/* ---------- 拡大表示 ---------- */
+function openCard(i, push){
+  if (!view.length) return;
+  cur = (i + view.length) % view.length;
+  const c = view[cur];
+  $("mImg").src = c.img; $("mImg").alt = c.name;
+  $("mRare").textContent = c.rare; $("mRare").style.setProperty("--c", COLOR[c.rare] || "#ccc");
+  $("mName").textContent = c.name;
+  $("mNo").textContent = c.no;
+  $("mProd").textContent = `収録 ${prodName[c.product] || c.product}`;
+  $("mLink").href = c.id ? `${BASE}/cardlist/?id=${encodeURIComponent(c.id)}` : `${BASE}/cardlist/`;
+  $("mPos").textContent = `${cur + 1} / ${view.length}`;
+  [cur - 1, cur + 1].forEach(j => { const v = view[(j + view.length) % view.length]; if (v) { const im = new Image(); im.referrerPolicy = "no-referrer"; im.src = v.img; } });
+  if (!$("modal").classList.contains("open")) {
+    $("modal").classList.add("open"); document.body.classList.add("lock");
+    if (push) { try { history.pushState({card: 1}, ""); } catch(e){} }
+  }
+}
+function closeCard(fromPop){
+  if (!$("modal").classList.contains("open")) return;
+  $("modal").classList.remove("open"); document.body.classList.remove("lock");
+  const el = $("grid").querySelector(`.card[data-i="${cur}"]`);
+  if (el) el.scrollIntoView({block: "nearest"});
+  cur = -1;
+  if (!fromPop) { try { if (history.state && history.state.card) history.back(); } catch(e){} }
+}
+addEventListener("popstate", () => closeCard(true));        // スマホの「戻る」で閉じる
+$("mClose").onclick = () => closeCard(false);
+$("mPrev").onclick = () => openCard(cur - 1);
+$("mNext").onclick = () => openCard(cur + 1);
+$("modal").addEventListener("click", e => { if (e.target.id === "modal") closeCard(false); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("sheet").classList.contains("open")) { closeSheet(); return; }
+  if (cur < 0) return;
+  if (e.key === "Escape") closeCard(false);
+  if (e.key === "ArrowLeft") openCard(cur - 1);
+  if (e.key === "ArrowRight") openCard(cur + 1);
+});
+let sx = null, sy = 0;                                         // スワイプで前後へ・下へで閉じる
+$("modal").addEventListener("touchstart", e => { const t = e.touches[0]; sx = t.clientX; sy = t.clientY; }, {passive: true});
+$("modal").addEventListener("touchend", e => {
+  if (sx == null || cur < 0) return;
+  const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+  sx = null;
+  if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) openCard(cur + (dx < 0 ? 1 : -1));
+  else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeCard(false);
+}, {passive: true});
+
+/* ---------- 起動 ---------- */
+if (STATIC) {
+  $("sRefresh").hidden = true;
+  $("refetch").closest("label").hidden = true;
+  document.querySelector('.quick [data-q="cached"]').hidden = true;
+}
+(async () => {
+  render();
+  try { setProducts(await getProducts(false)); }
+  catch(e) { openSheet(); setProg("弾の一覧を取得できませんでした：" + e.message, 0, true); return; }
+  const saved = store.get("sets", []).filter(c => c in prodIdx);
+  if (saved.length) { await loadSets(saved, false); }
+  else {
+    openSheet();
+    const latest = PRODUCTS.find(p => /BOOSTER/i.test(p.cat));
+    checks().forEach(c => c.checked = !c.disabled && latest && c.value === latest.code);
+    setProg(STATIC ? "見たい弾にチェックを入れて「表示する」を押してください" : "見たい弾にチェックを入れて「表示する」を押してください（初回は1弾あたり数秒かかります）");
+  }
+})();
+}
+</script>
+</body>
+</html>
+"""
+
+if __name__ == "__main__":
+    main()
