@@ -60,12 +60,20 @@ def edition_of(value):
 
 
 # ================================================================ 公式サイトから取得
-def fetch(url, retries=3):
+def fetch(url, retries=3, allow_404=False):
+    """allow_404=True のときは「ページなし（404）」を空として返す（英語版は最終ページの次が 404 になるため）"""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "ja,en"})
     for i in range(retries):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and allow_404:
+                return ""
+            if e.code < 500 or i == retries - 1:     # 4xx は再試行しても変わらない
+                raise
+            print(f"  通信エラー（{e}）。再試行します…", file=sys.stderr)
+            time.sleep(2 * (i + 1))
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             if i == retries - 1:
                 raise
@@ -186,8 +194,8 @@ class Store:
         for page in range(1, MAX_PAGES + 1):
             url = (f"{self.base}/cardlist/cardsearch_ex?keyword=&expansion_name={urllib.parse.quote(code)}"
                    f"&{rare_q}&view=image&page={page}")
-            items = parse_items(fetch(url), self.base)
-            if not items:           # 最終ページを超えると通常ページ（カード無し）が返る
+            items = parse_items(fetch(url, allow_404=True), self.base)
+            if not items:           # 最終ページを超えると、日本語版は通常ページ、英語版は 404 が返る
                 break
             for it in items:
                 if it["img"] not in seen and it["rare"] in RARITIES:
