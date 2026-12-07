@@ -481,20 +481,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 .more{display:block;margin:24px auto 0;height:44px;padding:0 28px;border-radius:22px;border:1px solid var(--line);background:var(--panel)}
 
 /* 言語・カードの版 */
-.langwrap{position:relative}
-.hbtn.lang{display:inline-flex;align-items:center;gap:6px;padding:0 10px}
-.hbtn.lang svg{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.hbtn.lang .globe{width:18px;height:18px}
-.hbtn.lang .caret{width:12px;height:12px;opacity:.7;transition:transform .15s}
-.hbtn.lang[aria-expanded="true"] .caret{transform:rotate(180deg)}
-.lcode{display:none;font-weight:700;font-size:12px;letter-spacing:.04em}
-.langmenu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:168px;padding:4px;
-  background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.45)}
-.langmenu button{display:flex;align-items:center;justify-content:space-between;width:100%;height:42px;padding:0 12px;
-  border:0;border-radius:7px;background:none;font-size:14px;text-align:left}
-.langmenu button:hover,.langmenu button:focus-visible{background:var(--panel2)}
-.langmenu button[aria-checked="true"]{color:var(--accent);font-weight:700}
-.langmenu button[aria-checked="true"]::after{content:"✓";font-weight:700}
+.hbtn.lang{min-width:44px;padding:0 10px;font-weight:700}
 .edrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub)}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
 .seg button{height:34px;min-width:84px;padding:0 14px;border:0;background:var(--panel2);font-size:13px;color:var(--sub)}
@@ -507,17 +494,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
   <div class="top">
     <h1 data-i18n="title">ホロカ ハイレア</h1>
     <span class="count" id="count"></span>
-    <div class="langwrap" id="langWrap">
-      <button class="hbtn lang" id="langBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="langMenu" aria-label="Language / 言語">
-        <svg class="globe" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
-        <span class="lname" id="langName"></span><span class="lcode" id="langCode"></span>
-        <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>
-      </button>
-      <div class="langmenu" id="langMenu" role="menu" aria-label="Language / 言語" hidden>
-        <button role="menuitemradio" data-lang="ja" lang="ja">日本語</button>
-        <button role="menuitemradio" data-lang="en" lang="en">English</button>
-      </div>
-    </div>
+    <button class="hbtn lang" id="langBtn"></button>
     <button class="hbtn main" id="openSets"><span data-i18n="sets">収録弾</span><b id="setCount" hidden></b></button>
     <button class="hbtn ftoggle" id="ftoggle" aria-expanded="false" aria-controls="controls"><span data-i18n="filters">絞り込み</span><b id="fcount" hidden></b></button>
   </div>
@@ -637,7 +614,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
   .nav{top:auto;bottom:calc(14px + var(--sb));transform:none;height:52px;width:calc(50% - 22px)}
   .nav.prev{left:calc(14px + var(--sl))}.nav.next{right:calc(14px + var(--sr))}
 }
-@media (max-width:560px){h1{display:none}.count{font-size:12px}.top{gap:6px}.hbtn{padding:0 10px}.hbtn.lang{gap:4px;padding:0 8px}.lname{display:none}.lcode{display:inline}}
+@media (max-width:560px){h1{display:none}.count{font-size:12px}.top{gap:6px}.hbtn{padding:0 10px}}
 </style>
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="mName">
   <span class="pos" id="mPos"></span>
@@ -667,7 +644,7 @@ const STEP = 120;                                         // 一度に描画す�
 /* ---------- 画面の文言（日本語 / English） ---------- */
 const T = {
   ja: {
-    docTitle: "ホロカ ハイレア ビューア", title: "ホロカ ハイレア", 
+    docTitle: "ホロカ ハイレア ビューア", title: "ホロカ ハイレア", langBtn: "EN", langAria: "Switch to English",
     sets: "収録弾", filters: "絞り込み", allSets: "選択中のすべての弾", productAria: "表示する弾", sortAria: "並び順",
     sortNew: "新しい弾順", sortRare: "レアリティ順", sortName: "名前順", search: "名前・カード番号で検索",
     cols: "列数", fewer: "列を減らす", moreCols: "列を増やす", more: "さらに表示",
@@ -692,7 +669,7 @@ const T = {
     loadFail: s => `データを読み込めませんでした（${s}）`,
   },
   en: {
-    docTitle: "hololive OCG High-Rarity Viewer", title: "holoca High Rares", 
+    docTitle: "hololive OCG High-Rarity Viewer", title: "holoca High Rares", langBtn: "日本語", langAria: "日本語に切り替え",
     sets: "Sets", filters: "Filters", allSets: "All selected sets", productAria: "Set to show", sortAria: "Sort order",
     sortNew: "Newest set first", sortRare: "By rarity", sortName: "By name", search: "Search name or card no.",
     cols: "Columns", fewer: "Fewer columns", moreCols: "More columns", more: "Show more",
@@ -781,37 +758,16 @@ function applyLang(){
   document.querySelectorAll("[data-i18n]").forEach(el => el.textContent = t(el.dataset.i18n));
   document.querySelectorAll("[data-i18n-ph]").forEach(el => el.placeholder = t(el.dataset.i18nPh));
   document.querySelectorAll("[data-i18n-aria]").forEach(el => el.setAttribute("aria-label", t(el.dataset.i18nAria)));
-  $("langName").textContent = LANG_NAME[LANG];
-  $("langCode").textContent = LANG.toUpperCase();
-  document.querySelectorAll("#langMenu [data-lang]").forEach(b => b.setAttribute("aria-checked", b.dataset.lang === LANG));
+  $("langBtn").textContent = t("langBtn");
+  $("langBtn").setAttribute("aria-label", t("langAria"));
 }
-const LANG_NAME = {ja: "日本語", en: "English"};
-function setLang(l){
-  closeLangMenu(true);
-  if (l === LANG || !T[l]) return;
-  LANG = l; store.set("lang", LANG);
+$("langBtn").onclick = () => {
+  LANG = LANG === "ja" ? "en" : "ja";
+  store.set("lang", LANG);
   applyLang();
   buildProductSelect(); render();
   if ($("sheet").classList.contains("open")) { buildSheet(); setProg(""); }
-}
-function openLangMenu(){
-  $("langMenu").hidden = false; $("langBtn").setAttribute("aria-expanded", "true");
-  ($("langMenu").querySelector('[aria-checked="true"]') || $("langMenu").querySelector("button")).focus();
-}
-function closeLangMenu(focusBtn){
-  if ($("langMenu").hidden) return;
-  $("langMenu").hidden = true; $("langBtn").setAttribute("aria-expanded", "false");
-  if (focusBtn) $("langBtn").focus();
-}
-$("langBtn").onclick = () => $("langMenu").hidden ? openLangMenu() : closeLangMenu(false);
-document.querySelectorAll("#langMenu [data-lang]").forEach(b => b.onclick = () => setLang(b.dataset.lang));
-document.addEventListener("click", e => { if (!$("langWrap").contains(e.target)) closeLangMenu(false); });
-$("langMenu").addEventListener("keydown", e => {
-  const items = [...$("langMenu").querySelectorAll("button")], i = items.indexOf(document.activeElement);
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
-  if (e.key === "Escape") { e.stopPropagation(); closeLangMenu(true); }
-  if (e.key === "Tab") closeLangMenu(false);
-});
+};
 
 /* ---------- 列数（PC とスマホで別々に記憶） ---------- */
 const isNarrow = () => matchMedia("(max-width:820px)").matches;
