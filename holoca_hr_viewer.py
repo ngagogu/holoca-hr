@@ -784,8 +784,8 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
       <option value="rare" data-i18n="sortRare">レアリティ順</option>
       <option value="name" data-i18n="sortName">名前順</option>
     </select>
-    <form id="qForm" class="qform" role="search" action="#" autocomplete="off">
-      <input type="text" id="q" name="q" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-i18n-ph="search" data-i18n-aria="search">
+    <form id="qForm" class="qform" role="search" action="#">
+      <input type="text" id="q" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="true" dir="auto" data-i18n-ph="search" data-i18n-aria="search">
       <button type="button" id="qClear" class="qclear" hidden aria-label="clear">×</button>
     </form>
     <div class="cols"><span data-i18n="cols">列数</span> <button id="cMinus" data-i18n-aria="fewer">−</button><span id="cVal"></span><button id="cPlus" data-i18n-aria="moreCols">＋</button></div>
@@ -1398,7 +1398,11 @@ const syncClear = () => { $("qClear").hidden = !$("q").value; };
 $("q").addEventListener("input", () => { syncClear(); searchSoon(); });
 $("q").addEventListener("compositionend", searchSoon);
 $("qForm").addEventListener("submit", e => { e.preventDefault(); clearTimeout(qTimer); render(); $("q").blur(); });
-$("qClear").addEventListener("click", () => { $("q").value = ""; syncClear(); render(); });
+$("qClear").addEventListener("click", () => {
+  const q = $("q");
+  q.value = ""; syncClear(); render();
+  q.blur(); q.focus();          // iPhone：スクリプトで消したあと日本語キーボードが入力できなくなる不具合への対策
+});
 $("product").addEventListener("change", render);
 $("sort").addEventListener("change", render);
 $("ftoggle").onclick = () => $("ftoggle").setAttribute("aria-expanded", $("hdr").classList.toggle("show"));
