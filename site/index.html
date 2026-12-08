@@ -198,6 +198,13 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 .info p{margin:4px 0;color:var(--sub);font-size:13px}
 .info a{color:var(--accent);display:inline-block;padding:8px 0}
 .info .alt{margin-top:-4px;font-size:13px}
+.src{margin:10px 0 4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.03);text-align:left;max-height:34vh;overflow-y:auto}
+.src b{display:block;font-size:12px;color:var(--sub);margin-bottom:4px}
+.src ul{margin:0;padding:0;list-style:none}
+.src li{font-size:13px;line-height:1.45;padding:3px 0}
+.src li a{padding:0;color:var(--accent)}
+.src li small{color:var(--sub)}
+.src .note{font-size:11px;color:var(--sub);margin-top:4px}
 .info p:empty{display:none}
 .hint{font-size:11px}
 .nav{position:fixed;top:50%;transform:translateY(-50%);background:rgba(255,255,255,.08);border:0;font-size:30px;width:52px;height:72px;border-radius:12px}
@@ -220,11 +227,13 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
   .grid{gap:12px 10px}
   .sheet{padding:0;align-items:stretch}
   .sbox{max-height:none;height:100%;border-radius:0;border:0;padding-top:var(--st)}
-  .modal{flex-direction:column;gap:10px;padding:calc(52px + var(--st)) calc(12px + var(--sr)) calc(84px + var(--sb)) calc(12px + var(--sl))}
-  .modal .pic{height:auto;width:min(92vw,calc((100dvh - 230px) * 63 / 88));max-width:none}
-  .info{width:min(92vw,420px);text-align:center}
+  .modal{flex-direction:column;justify-content:flex-start;gap:10px;overflow-y:auto;overscroll-behavior:contain;
+    padding:calc(52px + var(--st)) calc(12px + var(--sr)) calc(88px + var(--sb)) calc(12px + var(--sl))}
+  .modal .pic{flex:none;height:auto;width:min(86vw,calc((100dvh - 300px) * 63 / 88));max-width:none}
+  .info{flex:none;width:min(92vw,420px);text-align:center}
   .info h2{font-size:18px;margin:4px 0}
-  .info p{display:inline;margin:0 4px}
+  .info p{display:block;margin:2px 0}
+  .src{max-height:none}
   .hint{display:none!important}
   .nav{top:auto;bottom:calc(14px + var(--sb));transform:none;height:52px;width:calc(50% - 22px)}
   .nav.prev{left:calc(14px + var(--sl))}.nav.next{right:calc(14px + var(--sr))}
@@ -243,6 +252,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
     <p id="mNo"></p>
     <p id="mProd"></p>
     <p id="mOrig"></p>
+    <div id="mSrc" class="src" hidden></div>
     <div><a id="mLink" target="_blank" rel="noopener noreferrer" data-i18n="official">公式のカード詳細 ↗</a></div>
     <p class="hint" data-i18n="hint">← → で切り替え／Esc で閉じる</p>
   </div>
@@ -273,6 +283,8 @@ const T = {
     count: n => `${n}枚`,
     setOf: name => `収録 ${name}`,
     orig: name => `元のカード：${name}`, promo: "PR",
+    srcTitle: "配布元", srcNone: "配布元の記録はまだありません", srcUpdating: "配布元を確認中です。しばらくしてから開き直してください",
+    srcAmbiguous: "※同じカード番号のプロモが複数あるため、配布元は候補です", srcManual: "手動で追記",
     noSets: "表示する収録弾がまだ選ばれていません", pickSets: "収録弾を選ぶ", noMatch: "条件に合うカードがありません",
     stSaved: (n, at) => `取得済み ${n}枚<br>${at}`, stCount: n => `${n}枚`, stNone: "ハイレアなし", stNot: "未取得",
     released: d => `${d} 発売`, other: "その他",
@@ -299,6 +311,8 @@ const T = {
     count: n => `${n} card${n === 1 ? "" : "s"}`,
     setOf: name => `Set: ${name}`,
     orig: name => `Original card: ${name}`, promo: "PR",
+    srcTitle: "Distributed via", srcNone: "No distribution record yet", srcUpdating: "Checking distribution sources. Please reopen in a moment",
+    srcAmbiguous: "* Several promos share this card number, so these are candidates", srcManual: "added manually",
     noSets: "No sets selected yet", pickSets: "Choose sets", noMatch: "No cards match your filters",
     stSaved: (n, at) => `Saved · ${n}<br>${at}`, stCount: n => `${n} card${n === 1 ? "" : "s"}`, stNone: "No high rares", stNot: "Not downloaded",
     released: d => `Released ${d}`, other: "Other",
@@ -366,6 +380,15 @@ async function ensureProducts(ed, refresh){
 }
 
 let CARDS = [], LOADED = [];
+const PROMO = {};                                // 版ごとのプロモ配布元 {cards: {カード番号: [{label, page, url, manual}]}, updating}
+async function ensurePromo(ed){
+  if (PROMO[ed] && !PROMO[ed].updating) return PROMO[ed];
+  try { PROMO[ed] = await api(STATIC ? dataDir(ed) + "promo_sources.json" : `api/promo?ed=${ed}`); }
+  catch(e) { PROMO[ed] = {cards: {}}; }
+  CARDS.forEach(c => delete c._s);              // 配布元も検索できるように作り直す
+  return PROMO[ed];
+}
+const sourcesOf = c => (c.rare === "P" && PROMO[ED] && PROMO[ED].cards && PROMO[ED].cards[c.no]) || [];
 const setData = {};
 const active = new Set(store.get("rare", DEFAULT_ON).filter(r => ORDER.includes(r)));
 if (!store.get("seenP", false)) { active.add("P"); store.set("seenP", true); store.set("rare", [...active]); }   // プロモ追加前の保存設定にも P を足す
@@ -521,6 +544,7 @@ async function loadSets(ed, codes, refetch){
   store.set("sets." + ed, LOADED);
   CARDS = LOADED.flatMap(c => setData[ed + ":" + c].cards).filter(c => ORDER.includes(c.rare));
   buildFilters(); render();
+  if (CARDS.some(c => c.rare === "P")) ensurePromo(ed).then(() => { if (ED === ed) render(); });
   if (failed.length) { setProg(t("failed")(failed), 1, true); buildSheet(); return false; }
   setProg("", 1);
   return true;
@@ -631,7 +655,7 @@ function matcher(raw){
   if (!q) return null;
   const kana = norm(romajiToKana(raw));
   return c => {
-    const hay = c._s || (c._s = norm(c.name) + "|" + norm(c.alt) + "|" + norm(c.no));
+    const hay = c._s || (c._s = norm(c.name) + "|" + norm(c.alt) + "|" + norm(c.no) + "|" + sourcesOf(c).map(x => norm(x.label) + norm(x.page)).join("|"));
     return hay.includes(q) || (kana && kana !== q && hay.includes(kana));
   };
 }
@@ -691,6 +715,8 @@ function openCard(i, push){
   $("mAlt").textContent = c.alt || "";
   $("mProd").textContent = t("setOf")((PROD[ED] && PROD[ED].name[c.product]) || c.product);
   $("mOrig").textContent = origOf(c) ? t("orig")(origOf(c)) : "";
+  renderSources(c);
+  $("modal").scrollTop = 0;
   $("mLink").href = c.id ? `${SITE[ED]}/cardlist/?id=${encodeURIComponent(c.id)}` : `${SITE[ED]}/cardlist/`;
   $("mPos").textContent = `${cur + 1} / ${view.length}`;
   [cur - 1, cur + 1].forEach(j => { const v = view[(j + view.length) % view.length]; if (v) { const im = new Image(); im.referrerPolicy = "no-referrer"; im.src = v.img; } });
@@ -698,6 +724,27 @@ function openCard(i, push){
     $("modal").classList.add("open"); document.body.classList.add("lock");
     if (push) { try { history.pushState({card: 1}, ""); } catch(e){} }
   }
+}
+function renderSources(c){
+  const box = $("mSrc");
+  if (c.rare !== "P") { box.hidden = true; return; }
+  box.hidden = false;
+  const list = sourcesOf(c);
+  const P = PROMO[ED];
+  const same = CARDS.filter(x => x.rare === "P" && x.no === c.no).length;
+  let body;
+  if (list.length) {
+    body = "<ul>" + list.map(x => {
+      const name = esc(x.label || x.page || "");
+      const page = x.page && x.page !== x.label ? ` <small>（${esc(x.page)}）</small>` : "";
+      const link = x.url && /^https:\/\//.test(x.url) ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${name}</a>` : name;
+      return `<li>${link}${page}${x.manual ? ` <small>· ${esc(t("srcManual"))}</small>` : ""}</li>`;
+    }).join("") + "</ul>" + (same > 1 ? `<div class="note">${esc(t("srcAmbiguous"))}</div>` : "");
+  } else {
+    body = `<div class="note">${esc(P && P.updating ? t("srcUpdating") : t("srcNone"))}</div>`;
+  }
+  box.innerHTML = `<b>${esc(t("srcTitle"))}</b>` + body;
+  if (!P) ensurePromo(ED).then(() => { if (view[cur] === c) renderSources(c); });
 }
 function closeCard(fromPop){
   if (!$("modal").classList.contains("open")) return;
@@ -726,7 +773,7 @@ $("modal").addEventListener("touchend", e => {
   const p = e.changedTouches[0], dx = p.clientX - sx, dy = p.clientY - sy;
   sx = null;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) openCard(cur + (dx < 0 ? 1 : -1));
-  else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeCard(false);
+  else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5 && $("modal").scrollTop <= 0) closeCard(false);
 }, {passive: true});
 
 /* ---------- 起動 ---------- */
