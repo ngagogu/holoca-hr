@@ -47,9 +47,12 @@ h1{font-size:17px;margin:0 6px 0 0;letter-spacing:.03em;white-space:nowrap}
   padding:0 12px;font-size:13px;font-weight:700;user-select:none}
 .chip.on{color:#111;background:var(--c,#ccc);border-color:var(--c,#ccc)}
 .chip small{font-weight:400;opacity:.75;margin-left:4px;font-size:11px}
-select,input[type=search]{height:36px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:0 10px;font-size:14px}
+select,#q{height:36px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:0 10px;font-size:14px}
+.qform{position:relative;margin:0;display:flex}
+#q{padding-right:34px;-webkit-user-select:text;user-select:text}
+.qclear{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:32px;height:32px;border:0;background:none;color:var(--sub);font-size:18px}
 #product{max-width:340px}
-input[type=search]{width:210px}
+#q{width:210px}
 .cols{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--sub)}
 .cols button{width:34px;height:34px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-size:16px}
 .cols span{min-width:1.4em;text-align:center}
@@ -118,7 +121,10 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
       <option value="rare" data-i18n="sortRare">レアリティ順</option>
       <option value="name" data-i18n="sortName">名前順</option>
     </select>
-    <input type="search" id="q" enterkeyhint="search" data-i18n-ph="search" data-i18n-aria="search">
+    <form id="qForm" class="qform" role="search" action="#" autocomplete="off">
+      <input type="text" id="q" name="q" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-i18n-ph="search" data-i18n-aria="search">
+      <button type="button" id="qClear" class="qclear" hidden aria-label="clear">×</button>
+    </form>
     <div class="cols"><span data-i18n="cols">列数</span> <button id="cMinus" data-i18n-aria="fewer">−</button><span id="cVal"></span><button id="cPlus" data-i18n-aria="moreCols">＋</button></div>
   </div>
 </header>
@@ -138,7 +144,10 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 .shead h2{font-size:16px;margin:0}
 .shead .x{margin-left:auto;width:40px;height:40px;border:0;background:none;font-size:26px}
 .quick{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:1px solid var(--line)}
-.quick button{height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:12px}
+.quick button{height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:12px}
+.quick button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#06121b;font-weight:800}
+.quick button[aria-pressed="true"]::before{content:"✓ "}
+.selcount{font-size:12px;color:var(--text);font-weight:700}
 .slist{overflow-y:auto;padding:4px 0 8px;-webkit-overflow-scrolling:touch}
 .grp{padding:12px 16px 4px;font-size:11px;font-weight:700;color:var(--sub);letter-spacing:.06em}
 .row{display:grid;grid-template-columns:24px 1fr auto;gap:2px 10px;align-items:center;padding:9px 16px;cursor:pointer}
@@ -180,6 +189,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
       <div class="bar"><i id="pbar"></i></div>
       <div class="prog" id="prog"></div>
       <label><input type="checkbox" id="refetch"> <span data-i18n="refetch">取得済みの弾も公式から取り直す</span></label>
+      <span class="selcount" id="selCount"></span>
       <button class="go" id="sGo" data-i18n="go">表示する</button>
     </div>
   </div>
@@ -218,9 +228,11 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
   .controls{display:none}
   header.show .controls{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   header.show .chips{grid-column:1/-1}
-  header.show #product,header.show input[type=search]{grid-column:1/-1;width:100%;max-width:none;font-size:16px}
+  header.show #product,header.show .qform{grid-column:1/-1;width:100%;max-width:none}
+  header.show #q{width:100%;font-size:16px}
   header.show select{width:100%;font-size:16px}
-  header.show #product{order:1}header.show input[type=search]{order:2}header.show #sort{order:3}header.show .cols{order:4;justify-content:flex-end}
+  header.show #product{order:1}header.show .qform{order:2}header.show #sort{order:3}header.show .cols{order:4;justify-content:flex-end}
+  header{-webkit-backdrop-filter:none;backdrop-filter:none;background:var(--bg)}   /* iPhone で入力欄が乱れないよう、スマホではぼかしを使わない */
   .modal{background:rgba(5,6,10,.98)}
   h1{font-size:15px}
   main{padding-top:12px}
@@ -276,7 +288,7 @@ const T = {
     sortNew: "新しい弾順", sortRare: "レアリティ順", sortName: "名前順", search: "名前・カード番号で検索",
     cols: "列数", fewer: "列を減らす", moreCols: "列を増やす", more: "さらに表示",
     sheetTitle: "表示する収録弾を選ぶ", close: "閉じる", edLabel: "カードの版", edJa: "日本語版", edEn: "英語版",
-    qLatest: "最新のブースター", qBoosters: "ブースターすべて", qPromo: "プロモ", qCached: "取得済みすべて", qNone: "選択を解除",
+    qLatest: "最新のブースター", qBoosters: "ブースターすべて", qPromo: "プロモ", selCount: n => `${n}弾を選択中`, qCached: "取得済みすべて", qNone: "選択を解除",
     sRefresh: "弾の一覧を更新", loading: "読み込み中…", refetch: "取得済みの弾も公式から取り直す", go: "表示する",
     official: "公式のカード詳細 ↗", hint: "← → で切り替え／Esc で閉じる", prev: "前のカード", next: "次のカード",
     edShort: {ja: "日本語版", en: "英語版"},
@@ -304,7 +316,7 @@ const T = {
     sortNew: "Newest set first", sortRare: "By rarity", sortName: "By name", search: "Search name or card no.",
     cols: "Columns", fewer: "Fewer columns", moreCols: "More columns", more: "Show more",
     sheetTitle: "Choose sets to show", close: "Close", edLabel: "Card edition", edJa: "Japanese", edEn: "English",
-    qLatest: "Latest booster", qBoosters: "All boosters", qPromo: "Promos", qCached: "All downloaded", qNone: "Clear",
+    qLatest: "Latest booster", qBoosters: "All boosters", qPromo: "Promos", selCount: n => `${n} set${n === 1 ? "" : "s"} selected`, qCached: "All downloaded", qNone: "Clear",
     sRefresh: "Refresh set list", loading: "Loading…", refetch: "Re-download sets already saved", go: "Show",
     official: "Official card page ↗", hint: "← → to browse / Esc to close", prev: "Previous card", next: "Next card",
     edShort: {ja: "JP", en: "EN"},
@@ -476,28 +488,55 @@ function buildSheet(){
       <span class="st${p.cached && p.count ? " ok" : ""}">${p.cached ? (p.count ? (STATIC ? esc(t("stCount")(p.count)) : t("stSaved")(p.count, esc(p.fetched_at))) : esc(t("stNone"))) : esc(t("stNot"))}</span>
       <span class="sub">${esc(p.code)}${p.date ? "｜" + esc(t("released")(p.date)) : ""}</span>
     </label>`).join("")).join("") || `<p class="grp">${esc(t("listFail"))}</p>`;
+  updateQuick();
 }
 const checks = () => [...$("slist").querySelectorAll("input[type=checkbox]")];
-function quickSelect(q){
-  const P = PROD[sheetEd]; if (!P) return;
-  const latest = P.list.find(p => /BOOSTER/i.test(p.cat) && !noHigh(p));
-  checks().forEach(c => {
-    if (c.disabled) return;
-    const p = P.list[P.idx[c.value]];
-    c.checked = q === "latest" ? (latest && p.code === latest.code)
-              : q === "boosters" ? /BOOSTER/i.test(p.cat)
-              : q === "promo" ? catRank(p.cat) === 3
-              : q === "cached" ? !!p.cached : false;
-  });
+// まとめて選ぶボタン：押すたびに、その弾のまとまりを入れる／外す（組み合わせ可）。今の選択に合うボタンは色を変えて示す
+function groupOf(q){
+  const P = PROD[sheetEd]; if (!P) return [];
+  const ok = p => !noHigh(p);
+  if (q === "latest") { const l = P.list.find(p => /BOOSTER/i.test(p.cat) && ok(p)); return l ? [l.code] : []; }
+  if (q === "boosters") return P.list.filter(p => /BOOSTER/i.test(p.cat) && ok(p)).map(p => p.code);
+  if (q === "promo") return P.list.filter(p => catRank(p.cat) === 3 && ok(p)).map(p => p.code);
+  if (q === "cached") return P.list.filter(p => p.cached && ok(p)).map(p => p.code);
+  return [];
+}
+function checkedSet(){ return new Set(checks().filter(c => c.checked).map(c => c.value)); }
+function updateQuick(){
+  const sel = checkedSet();
+  const all = q => { const g = groupOf(q); return g.length > 0 && g.every(c => sel.has(c)); };
+  const boostersOn = all("boosters");
+  const state = {
+    latest: all("latest") && !boostersOn,          // ブースターすべてを選んでいるときは「最新」は強調しない
+    boosters: boostersOn,
+    promo: all("promo"),
+    cached: all("cached"),
+    none: false,                                  // 「選択を解除」は操作だけのボタン
+  };
+  document.querySelectorAll(".quick [data-q]").forEach(b => b.setAttribute("aria-pressed", !!state[b.dataset.q]));
+  $("selCount").textContent = t("selCount")(sel.size);
+}
+function quickSelect(q, force){
+  const sel = checkedSet();
+  if (q === "none") { checks().forEach(c => c.checked = false); updateQuick(); return; }
+  const g = groupOf(q);
+  const turnOn = force != null ? force : !g.every(c => sel.has(c));
+  if (q === "latest" && turnOn) {                  // 「最新」を選ぶときは、ほかのブースターは外す
+    const boosters = new Set(groupOf("boosters"));
+    checks().forEach(c => { if (boosters.has(c.value)) c.checked = false; });
+  }
+  checks().forEach(c => { if (!c.disabled && g.includes(c.value)) c.checked = turnOn; });
+  updateQuick();
 }
 document.querySelectorAll(".quick [data-q]").forEach(b => b.onclick = () => quickSelect(b.dataset.q));
+$("slist").addEventListener("change", updateQuick);
 async function switchSheetEd(ed){
   if (busy || ed === sheetEd) return;
   sheetEd = ed; buildSheet();
   try {
     await ensureProducts(ed);
     buildSheet();
-    if (!store.get("sets." + ed, []).length && !(ed === ED && LOADED.length)) quickSelect("latest");
+    if (!store.get("sets." + ed, []).length && !(ed === ED && LOADED.length)) quickSelect("latest", true);
     setProg(STATIC && GEN[ed] ? t("dataDate")(GEN[ed]) : "");
   } catch(e) { setProg(t("listFail") + e.message, 0, true); }
 }
@@ -688,17 +727,15 @@ function render(){
 $("more").onclick = showMore;
 new IntersectionObserver(es => { if (es[0].isIntersecting && !$("more").hidden) showMore(); }, {rootMargin: "600px"}).observe($("more"));
 $("grid").addEventListener("click", e => { const b = e.target.closest(".card"); if (b) openCard(+b.dataset.i, true); });
-// 日本語入力（変換中）を邪魔しない：変換中は検索せず、確定してから検索する
-let qTimer, composing = false;
-const searchSoon = () => { clearTimeout(qTimer); qTimer = setTimeout(render, 200); };
-$("q").addEventListener("compositionstart", () => { composing = true; });
-$("q").addEventListener("compositionend", () => { composing = false; searchSoon(); });
-$("q").addEventListener("input", e => { if (!composing && !e.isComposing) searchSoon(); });
-$("q").addEventListener("keydown", e => {
-  // 変換の確定に使う Enter では入力欄を閉じない（keyCode 229 は変換中のキー）
-  if (e.key === "Enter" && !e.isComposing && !composing && e.keyCode !== 229) { e.preventDefault(); render(); e.target.blur(); }
-});
-$("q").addEventListener("search", render);   // 検索欄の × ボタンで消したとき
+// 検索欄：入力欄そのものには一切手を加えない（日本語入力・フリック入力の変換を妨げないため）。
+// 入力途中のかなでも少し待ってから絞り込む。キーボードの「検索」キーはフォームの送信として受け取る。
+let qTimer;
+const searchSoon = () => { clearTimeout(qTimer); qTimer = setTimeout(render, 250); };
+const syncClear = () => { $("qClear").hidden = !$("q").value; };
+$("q").addEventListener("input", () => { syncClear(); searchSoon(); });
+$("q").addEventListener("compositionend", searchSoon);
+$("qForm").addEventListener("submit", e => { e.preventDefault(); clearTimeout(qTimer); render(); $("q").blur(); });
+$("qClear").addEventListener("click", () => { $("q").value = ""; syncClear(); render(); });
 $("product").addEventListener("change", render);
 $("sort").addEventListener("change", render);
 $("ftoggle").onclick = () => $("ftoggle").setAttribute("aria-expanded", $("hdr").classList.toggle("show"));
@@ -791,7 +828,7 @@ applyLang(); applyCols();
   if (saved.length) { await loadSets(ED, saved, false); }
   else {
     openSheet();
-    quickSelect("latest");
+    quickSelect("latest", true);
     setProg(STATIC ? t("pick") : t("pickSrv"));
   }
 })();
