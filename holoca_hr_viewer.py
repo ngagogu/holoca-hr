@@ -33,7 +33,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import csv
 from pathlib import Path
 
 # カードの版ごとの公式サイト（試験用に環境変数で差し替え可）
@@ -263,6 +265,155 @@ class Store:
         return data
 
 
+# ================================================================ プロモの配布元（公式サイトのニュース・イベント・商品ページ）
+PROMO_IMG_RE = re.compile(r"(?:^|/)(?:EN_)?(h[A-Za-z]+\d*-\d{3})(?:_\d+)?_P(?:[_.\-]|$)")
+POST_RE = re.compile(r'href="(?:https?://[^"/]+)?(/(?:news|events?|products)/post/[^"#?/]+/?|/events_detail/[^"#?/]+/?)"')
+LIST_PATHS = ["/news/", "/events/", "/products/"]
+RECURRING_PAGES = ["/event/post/shop-tournament/", "/event/post/holoca-meetup/"]   # 毎月書き換わるページ
+RECHECK_DAYS = 45            # 見つけてからこの日数のあいだは毎回読み直す（賞品の追記に備える）
+MANUAL_FILE = HERE / "promo_sources_manual.csv"
+VOID_TAGS = {"img", "br", "hr", "meta", "link", "input", "source", "wbr", "area", "col", "embed", "param", "track"}
+
+
+class PromoPageParser(HTMLParser):
+    """ページ内のプロモ画像（画像名にカード番号と _P を含むもの）と、その見出しを拾う"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title, self.records = "", []
+        self._stack, self._head, self._head_text, self._in_title = [], None, [], False
+        self.last_heading = ""
+
+    def _label(self):
+        for _, lab in reversed(self._stack):
+            if lab:
+                return lab
+        return self.last_heading
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "title":
+            self._in_title = True
+        if tag in ("h2", "h3", "h4", "h5"):
+            self._head, self._head_text = tag, []
+        if tag not in VOID_TAGS:
+            lab = (a.get("aria-label") or "").strip() if tag in ("section", "div", "ul") else ""
+            self._stack.append((tag, lab))
+        for key in ("src", "href", "data-src"):
+            v = a.get(key) or ""
+            m = PROMO_IMG_RE.search(v.split("?")[0])
+            if m:
+                self.records.append((m.group(1), self._label()))
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        if tag == self._head:
+            txt = re.sub(r"\s+", " ", "".join(self._head_text)).strip()
+            if txt:
+                self.last_heading = txt
+            self._head = None
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                del self._stack[i:]
+                break
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        if self._head:
+            self._head_text.append(data)
+
+
+def parse_promo_page(page_html):
+    p = PromoPageParser()
+    try:
+        p.feed(page_html)
+    except Exception:
+        pass
+    title = re.split(r"\s*[|｜]\s*", html.unescape(p.title).strip())[0]
+    seen, out = set(), []
+    for no, label in p.records:
+        if (no, label) not in seen:
+            seen.add((no, label))
+            out.append((no, label))
+    return title, out
+
+
+def read_manual_sources(edition):
+    """手で追記する配布元の表（promo_sources_manual.csv）。列：edition,card_no,source,url,memo"""
+    out = {}
+    try:
+        with open(MANUAL_FILE, encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                if (row.get("edition") or "ja").strip() != edition:
+                    continue
+                no = (row.get("card_no") or "").strip()
+                src = (row.get("source") or "").strip()
+                if no and src:
+                    out.setdefault(no, []).append({"label": src, "page": (row.get("memo") or "").strip(),
+                                                   "url": (row.get("url") or "").strip(), "manual": 1})
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def crawl_promo_sources(store, full=False):
+    """公式サイトのニュース・イベント・商品ページを読み、プロモのカード番号と配布元（見出し・ページ名）を記録していく"""
+    state_file = store.dir / "promo_crawled.json"
+    state = read_json(state_file) or {"pages": {}, "cards": {}}
+    today = datetime.date.today()
+    urls = set(RECURRING_PAGES)
+    for base in LIST_PATHS:
+        for page in range(1, 20):
+            listing = fetch(f"{store.base}{base}" + ("" if page == 1 else f"page/{page}/"), allow_404=True)
+            found = set(m.group(1) for m in POST_RE.finditer(listing))
+            if not found:
+                break
+            urls |= found
+            time.sleep(WAIT_SEC)
+    todo = []
+    for u in sorted(urls):
+        info = state["pages"].get(u)
+        if full or info is None or u in RECURRING_PAGES:
+            todo.append(u)
+        else:
+            try:
+                if (today - datetime.date.fromisoformat(info["first_seen"])).days <= RECHECK_DAYS:
+                    todo.append(u)
+            except (KeyError, ValueError):
+                todo.append(u)
+    store.log(f"プロモの配布元：{len(urls)}ページ中 {len(todo)}ページを確認します")
+    for u in todo:
+        try:
+            title, recs = parse_promo_page(fetch(store.base + u, allow_404=True))
+        except Exception as e:
+            print(f"  {u} を読めませんでした: {e}", file=sys.stderr)
+            continue
+        info = state["pages"].setdefault(u, {"first_seen": today.isoformat()})
+        info["title"] = title
+        for no, label in recs:
+            lst = state["cards"].setdefault(no, [])
+            if not any(x["label"] == label and x["url"] == store.base + u for x in lst):
+                lst.append({"label": label, "page": title, "url": store.base + u, "seen": today.isoformat()})
+        time.sleep(WAIT_SEC)
+    state["updated"] = now_str()
+    write_json(state_file, state)
+    store.log(f"プロモの配布元：{len(state['cards'])}種のカード番号を記録済み")
+    return state
+
+
+def merged_promo_sources(store):
+    """自動で集めた配布元と、手で追記した配布元をまとめる（手で追記した分を先に並べる）"""
+    crawled = (read_json(store.dir / "promo_crawled.json") or {}).get("cards", {})
+    manual = read_manual_sources(store.edition)
+    cards = {}
+    for no in set(crawled) | set(manual):
+        cards[no] = manual.get(no, []) + [x for x in crawled.get(no, [])
+                                          if not any(m["label"] == x["label"] for m in manual.get(no, []))]
+    return {"updated": (read_json(store.dir / "promo_crawled.json") or {}).get("updated", ""), "cards": cards}
+
+
 # ================================================================ 公開用ページ（GitHub Pages など）の書き出し
 def build_edition(store, full=False, recent_days=120):
     items = store.get_products(refresh=True)
@@ -348,6 +499,12 @@ def build_site(out_dir, full=False, editions=("ja", "en")):
             print(f"[{ed}] 取得できませんでした（前回のデータを残します）: {e}", file=sys.stderr)
     if ok == 0:
         sys.exit("どちらの版も取得できませんでした")
+    for ed, st in stores.items():
+        try:
+            crawl_promo_sources(st, full=full)
+        except Exception as e:
+            print(f"[{ed}] プロモの配布元を確認できませんでした（前回の記録を使います）: {e}", file=sys.stderr)
+        write_json(st.dir / "promo_sources.json", merged_promo_sources(st))
     try:
         link_names(stores)
         for st in stores.values():     # 対訳を付けたあとの件数で一覧を書き直す
@@ -370,6 +527,32 @@ def store_for(edition):
     if edition not in STORES:
         STORES[edition] = Store(edition, HERE / "holoca_cache")
     return STORES[edition]
+
+
+PROMO_JOBS = {}
+
+
+def promo_for(edition):
+    """PC版：保存済みの配布元を返す。古ければ裏で公式サイトを読み直す（数分かかる）"""
+    st = store_for(edition)
+    data = read_json(st.dir / "promo_crawled.json") or {}
+    stale = True
+    try:
+        stale = (datetime.datetime.now() - datetime.datetime.strptime(data.get("updated", ""), "%Y-%m-%d %H:%M")).days >= 7
+    except ValueError:
+        pass
+    job = PROMO_JOBS.get(edition)
+    if stale and not (job and job.is_alive()):
+        def run():
+            try:
+                crawl_promo_sources(st)
+            except Exception as e:
+                print(f"[{edition}] プロモの配布元を確認できませんでした: {e}", file=sys.stderr)
+        PROMO_JOBS[edition] = threading.Thread(target=run, daemon=True)
+        PROMO_JOBS[edition].start()
+    out = merged_promo_sources(st)
+    out["updating"] = bool(PROMO_JOBS.get(edition) and PROMO_JOBS[edition].is_alive())
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -401,6 +584,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, APP_HTML.encode("utf-8"), "text/html; charset=utf-8")
             elif u.path == "/api/products":
                 self._json(store_for(edition).get_products(refresh))
+            elif u.path == "/api/promo":
+                self._json(promo_for(edition))
             elif u.path == "/api/set":
                 self._json(store_for(edition).get_set((qs.get("code") or [""])[0], refresh))
             else:
@@ -676,6 +861,13 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 .info p{margin:4px 0;color:var(--sub);font-size:13px}
 .info a{color:var(--accent);display:inline-block;padding:8px 0}
 .info .alt{margin-top:-4px;font-size:13px}
+.src{margin:10px 0 4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.03);text-align:left;max-height:34vh;overflow-y:auto}
+.src b{display:block;font-size:12px;color:var(--sub);margin-bottom:4px}
+.src ul{margin:0;padding:0;list-style:none}
+.src li{font-size:13px;line-height:1.45;padding:3px 0}
+.src li a{padding:0;color:var(--accent)}
+.src li small{color:var(--sub)}
+.src .note{font-size:11px;color:var(--sub);margin-top:4px}
 .info p:empty{display:none}
 .hint{font-size:11px}
 .nav{position:fixed;top:50%;transform:translateY(-50%);background:rgba(255,255,255,.08);border:0;font-size:30px;width:52px;height:72px;border-radius:12px}
@@ -698,11 +890,13 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
   .grid{gap:12px 10px}
   .sheet{padding:0;align-items:stretch}
   .sbox{max-height:none;height:100%;border-radius:0;border:0;padding-top:var(--st)}
-  .modal{flex-direction:column;gap:10px;padding:calc(52px + var(--st)) calc(12px + var(--sr)) calc(84px + var(--sb)) calc(12px + var(--sl))}
-  .modal .pic{height:auto;width:min(92vw,calc((100dvh - 230px) * 63 / 88));max-width:none}
-  .info{width:min(92vw,420px);text-align:center}
+  .modal{flex-direction:column;justify-content:flex-start;gap:10px;overflow-y:auto;overscroll-behavior:contain;
+    padding:calc(52px + var(--st)) calc(12px + var(--sr)) calc(88px + var(--sb)) calc(12px + var(--sl))}
+  .modal .pic{flex:none;height:auto;width:min(86vw,calc((100dvh - 300px) * 63 / 88));max-width:none}
+  .info{flex:none;width:min(92vw,420px);text-align:center}
   .info h2{font-size:18px;margin:4px 0}
-  .info p{display:inline;margin:0 4px}
+  .info p{display:block;margin:2px 0}
+  .src{max-height:none}
   .hint{display:none!important}
   .nav{top:auto;bottom:calc(14px + var(--sb));transform:none;height:52px;width:calc(50% - 22px)}
   .nav.prev{left:calc(14px + var(--sl))}.nav.next{right:calc(14px + var(--sr))}
@@ -721,6 +915,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
     <p id="mNo"></p>
     <p id="mProd"></p>
     <p id="mOrig"></p>
+    <div id="mSrc" class="src" hidden></div>
     <div><a id="mLink" target="_blank" rel="noopener noreferrer" data-i18n="official">公式のカード詳細 ↗</a></div>
     <p class="hint" data-i18n="hint">← → で切り替え／Esc で閉じる</p>
   </div>
@@ -751,6 +946,8 @@ const T = {
     count: n => `${n}枚`,
     setOf: name => `収録 ${name}`,
     orig: name => `元のカード：${name}`, promo: "PR",
+    srcTitle: "配布元", srcNone: "配布元の記録はまだありません", srcUpdating: "配布元を確認中です。しばらくしてから開き直してください",
+    srcAmbiguous: "※同じカード番号のプロモが複数あるため、配布元は候補です", srcManual: "手動で追記",
     noSets: "表示する収録弾がまだ選ばれていません", pickSets: "収録弾を選ぶ", noMatch: "条件に合うカードがありません",
     stSaved: (n, at) => `取得済み ${n}枚<br>${at}`, stCount: n => `${n}枚`, stNone: "ハイレアなし", stNot: "未取得",
     released: d => `${d} 発売`, other: "その他",
@@ -777,6 +974,8 @@ const T = {
     count: n => `${n} card${n === 1 ? "" : "s"}`,
     setOf: name => `Set: ${name}`,
     orig: name => `Original card: ${name}`, promo: "PR",
+    srcTitle: "Distributed via", srcNone: "No distribution record yet", srcUpdating: "Checking distribution sources. Please reopen in a moment",
+    srcAmbiguous: "* Several promos share this card number, so these are candidates", srcManual: "added manually",
     noSets: "No sets selected yet", pickSets: "Choose sets", noMatch: "No cards match your filters",
     stSaved: (n, at) => `Saved · ${n}<br>${at}`, stCount: n => `${n} card${n === 1 ? "" : "s"}`, stNone: "No high rares", stNot: "Not downloaded",
     released: d => `Released ${d}`, other: "Other",
@@ -844,6 +1043,15 @@ async function ensureProducts(ed, refresh){
 }
 
 let CARDS = [], LOADED = [];
+const PROMO = {};                                // 版ごとのプロモ配布元 {cards: {カード番号: [{label, page, url, manual}]}, updating}
+async function ensurePromo(ed){
+  if (PROMO[ed] && !PROMO[ed].updating) return PROMO[ed];
+  try { PROMO[ed] = await api(STATIC ? dataDir(ed) + "promo_sources.json" : `api/promo?ed=${ed}`); }
+  catch(e) { PROMO[ed] = {cards: {}}; }
+  CARDS.forEach(c => delete c._s);              // 配布元も検索できるように作り直す
+  return PROMO[ed];
+}
+const sourcesOf = c => (c.rare === "P" && PROMO[ED] && PROMO[ED].cards && PROMO[ED].cards[c.no]) || [];
 const setData = {};
 const active = new Set(store.get("rare", DEFAULT_ON).filter(r => ORDER.includes(r)));
 if (!store.get("seenP", false)) { active.add("P"); store.set("seenP", true); store.set("rare", [...active]); }   // プロモ追加前の保存設定にも P を足す
@@ -999,6 +1207,7 @@ async function loadSets(ed, codes, refetch){
   store.set("sets." + ed, LOADED);
   CARDS = LOADED.flatMap(c => setData[ed + ":" + c].cards).filter(c => ORDER.includes(c.rare));
   buildFilters(); render();
+  if (CARDS.some(c => c.rare === "P")) ensurePromo(ed).then(() => { if (ED === ed) render(); });
   if (failed.length) { setProg(t("failed")(failed), 1, true); buildSheet(); return false; }
   setProg("", 1);
   return true;
@@ -1109,7 +1318,7 @@ function matcher(raw){
   if (!q) return null;
   const kana = norm(romajiToKana(raw));
   return c => {
-    const hay = c._s || (c._s = norm(c.name) + "|" + norm(c.alt) + "|" + norm(c.no));
+    const hay = c._s || (c._s = norm(c.name) + "|" + norm(c.alt) + "|" + norm(c.no) + "|" + sourcesOf(c).map(x => norm(x.label) + norm(x.page)).join("|"));
     return hay.includes(q) || (kana && kana !== q && hay.includes(kana));
   };
 }
@@ -1169,6 +1378,8 @@ function openCard(i, push){
   $("mAlt").textContent = c.alt || "";
   $("mProd").textContent = t("setOf")((PROD[ED] && PROD[ED].name[c.product]) || c.product);
   $("mOrig").textContent = origOf(c) ? t("orig")(origOf(c)) : "";
+  renderSources(c);
+  $("modal").scrollTop = 0;
   $("mLink").href = c.id ? `${SITE[ED]}/cardlist/?id=${encodeURIComponent(c.id)}` : `${SITE[ED]}/cardlist/`;
   $("mPos").textContent = `${cur + 1} / ${view.length}`;
   [cur - 1, cur + 1].forEach(j => { const v = view[(j + view.length) % view.length]; if (v) { const im = new Image(); im.referrerPolicy = "no-referrer"; im.src = v.img; } });
@@ -1176,6 +1387,27 @@ function openCard(i, push){
     $("modal").classList.add("open"); document.body.classList.add("lock");
     if (push) { try { history.pushState({card: 1}, ""); } catch(e){} }
   }
+}
+function renderSources(c){
+  const box = $("mSrc");
+  if (c.rare !== "P") { box.hidden = true; return; }
+  box.hidden = false;
+  const list = sourcesOf(c);
+  const P = PROMO[ED];
+  const same = CARDS.filter(x => x.rare === "P" && x.no === c.no).length;
+  let body;
+  if (list.length) {
+    body = "<ul>" + list.map(x => {
+      const name = esc(x.label || x.page || "");
+      const page = x.page && x.page !== x.label ? ` <small>（${esc(x.page)}）</small>` : "";
+      const link = x.url && /^https:\/\//.test(x.url) ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${name}</a>` : name;
+      return `<li>${link}${page}${x.manual ? ` <small>· ${esc(t("srcManual"))}</small>` : ""}</li>`;
+    }).join("") + "</ul>" + (same > 1 ? `<div class="note">${esc(t("srcAmbiguous"))}</div>` : "");
+  } else {
+    body = `<div class="note">${esc(P && P.updating ? t("srcUpdating") : t("srcNone"))}</div>`;
+  }
+  box.innerHTML = `<b>${esc(t("srcTitle"))}</b>` + body;
+  if (!P) ensurePromo(ED).then(() => { if (view[cur] === c) renderSources(c); });
 }
 function closeCard(fromPop){
   if (!$("modal").classList.contains("open")) return;
@@ -1204,7 +1436,7 @@ $("modal").addEventListener("touchend", e => {
   const p = e.changedTouches[0], dx = p.clientX - sx, dy = p.clientY - sy;
   sx = null;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) openCard(cur + (dx < 0 ? 1 : -1));
-  else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeCard(false);
+  else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5 && $("modal").scrollTop <= 0) closeCard(false);
 }, {passive: true});
 
 /* ---------- 起動 ---------- */

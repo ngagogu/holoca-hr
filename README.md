@@ -14,7 +14,7 @@ of each set from the official hololive OFFICIAL CARD GAME card lists (Japanese a
 - 「収録弾」で、カードの版（日本語版 / 英語版）と見たい弾を選ぶと、その弾のデータだけを読み込みます
 - レアリティ・弾・名前で絞り込み、カードをタップすると拡大表示（左右スワイプで前後へ）
 - 名前検索は ひらがな・カタカナ・ローマ字・英語名・カード番号 のどれでも可（例：kanata / かなた / Amane）
-- プロモは、元になったカードの弾を拡大表示で確認できます
+- プロモは、拡大表示で「元のカードの弾」と「配布元（PRパック・大会賞品など）」を確認できます
 
 Open the page above (add it to your home screen on a phone).
 
@@ -22,7 +22,7 @@ Open the page above (add it to your home screen on a phone).
 - Press "Sets" to choose the card edition (Japanese / English) and the sets to show
 - Filter by rarity, set or name; tap a card to enlarge it (swipe left/right to browse)
 - Search works with English names, Japanese (kana) names, romaji and card numbers
-- For promos, the enlarged view shows which set the original card is from
+- For promos, the enlarged view shows the original card's set and where the promo was distributed
 
 ## データの更新 / Data updates
 
@@ -38,6 +38,21 @@ To refresh now: Actions → "カードデータを更新して公開" → "Run w
 python holoca_hr_viewer.py          # PC のブラウザで開く / open in this PC's browser
 python holoca_hr_viewer.py --lan    # 同じ Wi-Fi のスマホからも開く / also open from a phone on the same Wi-Fi
 ```
+
+## プロモの配布元 / Promo distribution sources
+
+- 公式サイトのニュース・イベント・商品ページに載ったプロモ（画像名にカード番号と `_P` があるもの）を毎週自動で記録します。
+  毎月書き換わるショップ大会・交流会のページも毎週記録するので、新しいPRパックは順にたまっていきます。
+- 公式サイトに残っていない過去の分は `promo_sources_manual.csv` に手で追記できます（GitHub上で編集→保存すると自動で反映）。
+
+```
+edition,card_no,source,url,memo
+ja,hBP01-012,ベーシックPRパック vol.1,https://x.com/hololive_OCG/status/...,公式Xの告知
+```
+
+- edition：ja（日本語版）/ en（英語版）　card_no：カード番号　source：配布元　url：根拠のURL　memo：補足
+
+The official news/event/product pages are checked weekly; older promos can be added by hand to `promo_sources_manual.csv`.
 
 ## 注意 / Notes
 
