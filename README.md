@@ -1,9 +1,9 @@
 # ホロカ ハイレア ビューア / hololive OCG High-Rarity Viewer
 
 hololive OFFICIAL CARD GAME の公式カードリスト（日本語版・英語版）から、収録弾ごとのハイレア
-（SEC / OUR / UR / HR / SY / SR / S）を一覧表示する非公式のファンツールです。
+（SEC / OUR / UR / HR / SY / SR / S）とプロモ（P）を一覧表示する非公式のファンツールです。
 
-An unofficial fan tool that lists the high-rarity cards (SEC / OUR / UR / HR / SY / SR / S)
+An unofficial fan tool that lists the high-rarity cards (SEC / OUR / UR / HR / SY / SR / S) and promos (P)
 of each set from the official hololive OFFICIAL CARD GAME card lists (Japanese and English editions).
 
 ## 使い方 / How to use
@@ -13,12 +13,16 @@ of each set from the official hololive OFFICIAL CARD GAME card lists (Japanese a
 - 右上の「EN / 日本語」ボタンで画面の言語を切り替え
 - 「収録弾」で、カードの版（日本語版 / 英語版）と見たい弾を選ぶと、その弾のデータだけを読み込みます
 - レアリティ・弾・名前で絞り込み、カードをタップすると拡大表示（左右スワイプで前後へ）
+- 名前検索は ひらがな・カタカナ・ローマ字・英語名・カード番号 のどれでも可（例：kanata / かなた / Amane）
+- プロモは、元になったカードの弾を拡大表示で確認できます
 
 Open the page above (add it to your home screen on a phone).
 
 - Switch the interface language with the "EN / 日本語" button
 - Press "Sets" to choose the card edition (Japanese / English) and the sets to show
 - Filter by rarity, set or name; tap a card to enlarge it (swipe left/right to browse)
+- Search works with English names, Japanese (kana) names, romaji and card numbers
+- For promos, the enlarged view shows which set the original card is from
 
 ## データの更新 / Data updates
 
