@@ -817,6 +817,41 @@ $("modal").addEventListener("touchend", e => {
   else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5 && $("modal").scrollTop <= 0) closeCard(false);
 }, {passive: true});
 
+/* ---------- 診断モード（URL に ?debug=1）：検索欄で起きていることを画面下に表示する ---------- */
+if (new URLSearchParams(location.search).get("debug") === "1") {
+  const box = document.createElement("div");
+  box.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99;max-height:38vh;overflow:auto;background:rgba(0,0,0,.88);color:#9f9;font:11px/1.35 ui-monospace,Menlo,monospace;padding:6px 8px calc(6px + env(safe-area-inset-bottom));pointer-events:none;white-space:pre-wrap";
+  document.body.appendChild(box);
+  const lines = [];
+  const log = msg => { const d = new Date(); lines.push(`${String(d.getSeconds()).padStart(2,"0")}.${String(d.getMilliseconds()).padStart(3,"0")} ${msg}`); if (lines.length > 40) lines.shift(); box.textContent = lines.slice().reverse().join("\n"); };
+  log(`debug on / ${navigator.userAgent.replace(/Mozilla\/5.0 /, "")}`);
+  // 比較用：アプリの仕組みから切り離した素の入力欄（ページの一番上）
+  const plain = document.createElement("input");
+  plain.type = "text"; plain.placeholder = "比較用の入力欄（ここでも日本語を試す）";
+  plain.style.cssText = "display:block;width:calc(100% - 32px);margin:8px 16px;height:40px;font-size:16px;padding:0 10px;border-radius:8px;border:1px solid #888;background:#fff;color:#000";
+  document.body.insertBefore(plain, document.body.firstChild);
+  const watch = (el, name) => {
+    ["focus","blur","compositionstart","compositionend","beforeinput","input","keydown","change"].forEach(type =>
+      el.addEventListener(type, e => log(`${name} ${type}` +
+        (e.data != null ? ` data=${JSON.stringify(e.data)}` : "") +
+        (e.inputType ? ` ${e.inputType}` : "") +
+        (e.key ? ` key=${e.key}/${e.keyCode}` : "") +
+        (e.isComposing ? " composing" : "") +
+        ` value=${JSON.stringify(el.value)}` +
+        (type === "blur" ? ` → now=${document.activeElement && (document.activeElement.id || document.activeElement.tagName)}` : "")), true));
+  };
+  watch($("q"), "q"); watch(plain, "plain");
+  addEventListener("resize", () => log(`window resize ${innerWidth}x${innerHeight}`));
+  if (window.visualViewport) {
+    // キーボードの上にログが見えるよう、表示領域の下端に合わせて動かす
+    const place = () => { box.style.bottom = Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop) + "px"; };
+    visualViewport.addEventListener("resize", () => { place(); log(`viewport ${Math.round(visualViewport.width)}x${Math.round(visualViewport.height)}`); });
+    visualViewport.addEventListener("scroll", place);
+  }
+  document.addEventListener("focusin", e => log(`focusin ${e.target.id || e.target.tagName}`));
+  window.__dbg = log;
+}
+
 /* ---------- 起動 ---------- */
 if (STATIC) {
   $("sRefresh").hidden = true;
