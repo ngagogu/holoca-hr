@@ -948,7 +948,7 @@ const T = {
   ja: {
     docTitle: "ホロカ ハイレア ビューア", title: "ホロカ ハイレア", 
     sets: "収録弾", filters: "絞り込み", allSets: "選択中のすべての弾", productAria: "表示する弾", sortAria: "並び順",
-    sortNew: "新しい弾順", sortRare: "レアリティ順", sortName: "名前順", search: "名前・カード番号で検索",
+    sortNew: "新しい弾順", sortRare: "レアリティ順", sortName: "名前順", search: "名前や番号（例 hBP01）で検索",
     cols: "列数", fewer: "列を減らす", moreCols: "列を増やす", more: "さらに表示",
     sheetTitle: "表示する収録弾を選ぶ", close: "閉じる", edLabel: "カードの版", edJa: "日本語版", edEn: "英語版",
     qLatest: "最新のブースター", qBoosters: "ブースターすべて", qPromo: "プロモ", selCount: n => `${n}弾を選択中`, qCached: "取得済みすべて", qNone: "選択を解除",
@@ -976,7 +976,7 @@ const T = {
   en: {
     docTitle: "hololive OCG High-Rarity Viewer", title: "holoca High Rares", 
     sets: "Sets", filters: "Filters", allSets: "All selected sets", productAria: "Set to show", sortAria: "Sort order",
-    sortNew: "Newest set first", sortRare: "By rarity", sortName: "By name", search: "Search name or card no.",
+    sortNew: "Newest set first", sortRare: "By rarity", sortName: "By name", search: "Search by name or code (e.g. hBP01)",
     cols: "Columns", fewer: "Fewer columns", moreCols: "More columns", more: "Show more",
     sheetTitle: "Choose sets to show", close: "Close", edLabel: "Card edition", edJa: "Japanese", edEn: "English",
     qLatest: "Latest booster", qBoosters: "All boosters", qPromo: "Promos", selCount: n => `${n} set${n === 1 ? "" : "s"} selected`, qCached: "All downloaded", qNone: "Clear",
@@ -1502,6 +1502,7 @@ if (new URLSearchParams(location.search).get("debug") === "1") {
     ["v2 自動修正オフ", el => { el.setAttribute("autocomplete", "off"); el.setAttribute("autocorrect", "off"); el.setAttribute("autocapitalize", "off"); el.setAttribute("spellcheck", "false"); }],
     ["v3 フォームの中", el => { const f = document.createElement("form"); f.setAttribute("role", "search"); f.action = "#"; f.onsubmit = e => e.preventDefault(); f.style.margin = "0"; el._wrap = f; }],
     ["v4 type=search", el => { el.type = "search"; }],
+    ["v5 名前・カード番号で検索", el => {}],
   ];
   let anchor = plain;
   variants.forEach(([label, apply]) => {
