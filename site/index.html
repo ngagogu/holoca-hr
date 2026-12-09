@@ -121,10 +121,10 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
       <option value="rare" data-i18n="sortRare">レアリティ順</option>
       <option value="name" data-i18n="sortName">名前順</option>
     </select>
-    <form id="qForm" class="qform" role="search" action="#">
-      <input type="text" id="q" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="true" dir="auto" data-i18n-ph="search" data-i18n-aria="search">
+    <div class="qform">
+      <input type="text" id="q" data-i18n-ph="search" data-i18n-aria="search">
       <button type="button" id="qClear" class="qclear" hidden aria-label="clear">×</button>
-    </form>
+    </div>
     <div class="cols"><span data-i18n="cols">列数</span> <button id="cMinus" data-i18n-aria="fewer">−</button><span id="cVal"></span><button id="cPlus" data-i18n-aria="moreCols">＋</button></div>
   </div>
 </header>
@@ -734,7 +734,10 @@ const searchSoon = () => { clearTimeout(qTimer); qTimer = setTimeout(render, 250
 const syncClear = () => { $("qClear").hidden = !$("q").value; };
 $("q").addEventListener("input", () => { syncClear(); searchSoon(); });
 $("q").addEventListener("compositionend", searchSoon);
-$("qForm").addEventListener("submit", e => { e.preventDefault(); clearTimeout(qTimer); render(); $("q").blur(); });
+$("q").addEventListener("keydown", e => {
+  // Enter（変換の確定ではないもの）で検索してキーボードを閉じる
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { clearTimeout(qTimer); render(); $("q").blur(); }
+});
 $("qClear").addEventListener("click", () => {
   const q = $("q");
   q.value = ""; syncClear(); render();
@@ -830,6 +833,22 @@ if (new URLSearchParams(location.search).get("debug") === "1") {
   plain.type = "text"; plain.placeholder = "比較用の入力欄（ここでも日本語を試す）";
   plain.style.cssText = "display:block;width:calc(100% - 32px);margin:8px 16px;height:40px;font-size:16px;padding:0 10px;border-radius:8px;border:1px solid #888;background:#fff;color:#000";
   document.body.insertBefore(plain, document.body.firstChild);
+  // 原因の切り分け用：設定を1つずつ足した入力欄
+  const variants = [
+    ["v1 検索キー指定", el => el.setAttribute("enterkeyhint", "search")],
+    ["v2 自動修正オフ", el => { el.setAttribute("autocomplete", "off"); el.setAttribute("autocorrect", "off"); el.setAttribute("autocapitalize", "off"); el.setAttribute("spellcheck", "false"); }],
+    ["v3 フォームの中", el => { const f = document.createElement("form"); f.setAttribute("role", "search"); f.action = "#"; f.onsubmit = e => e.preventDefault(); f.style.margin = "0"; el._wrap = f; }],
+    ["v4 type=search", el => { el.type = "search"; }],
+  ];
+  let anchor = plain;
+  variants.forEach(([label, apply]) => {
+    const el = document.createElement("input");
+    el.type = "text"; el.placeholder = label; el.style.cssText = plain.style.cssText.replace("height:40px", "height:34px");
+    apply(el);
+    const node = el._wrap ? (el._wrap.appendChild(el), el._wrap) : el;
+    anchor.after(node); anchor = node;
+    setTimeout(() => watch(el, label.split(" ")[0]), 0);
+  });
   const watch = (el, name) => {
     ["focus","blur","compositionstart","compositionend","beforeinput","input","keydown","change"].forEach(type =>
       el.addEventListener(type, e => log(`${name} ${type}` +
