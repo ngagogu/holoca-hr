@@ -808,6 +808,8 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 .shead .x{margin-left:auto;width:40px;height:40px;border:0;background:none;font-size:26px}
 .quick{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:1px solid var(--line)}
 .quick button{height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:12px}
+.quick .qlink{display:inline-flex;align-items:center;height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--accent);color:var(--accent);font-size:12px;font-weight:700;text-decoration:none}
+.quick .qlink::before{content:"↻ "}
 .quick button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#06121b;font-weight:800}
 .quick button[aria-pressed="true"]::before{content:"✓ "}
 .selcount{font-size:12px;color:var(--text);font-weight:700}
@@ -846,6 +848,8 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
       <button data-q="cached" data-i18n="qCached">取得済みすべて</button>
       <button data-q="none" data-i18n="qNone">選択を解除</button>
       <button id="sRefresh" data-i18n="sRefresh">弾の一覧を更新</button>
+      <a id="ghUpdate" class="qlink" target="_blank" rel="noopener noreferrer" hidden data-i18n="ghUpdate">カードリストを更新</a>
+      <button id="sReload" hidden data-i18n="reload">データを読み込み直す</button>
     </div>
     <div class="slist" id="slist"><p class="grp" data-i18n="loading">読み込み中…</p></div>
     <div class="sfoot">
@@ -952,7 +956,10 @@ const T = {
     cols: "列数", fewer: "列を減らす", moreCols: "列を増やす", more: "さらに表示",
     sheetTitle: "表示する収録弾を選ぶ", close: "閉じる", edLabel: "カードの版", edJa: "日本語版", edEn: "英語版",
     qLatest: "最新のブースター", qBoosters: "ブースターすべて", qPromo: "プロモ", selCount: n => `${n}弾を選択中`, qCached: "取得済みすべて", qNone: "選択を解除",
-    sRefresh: "弾の一覧を更新", loading: "読み込み中…", refetch: "取得済みの弾も公式から取り直す", go: "表示する",
+    sRefresh: "弾の一覧を更新", loading: "読み込み中…",
+    ghUpdate: "カードリストを更新", reload: "データを読み込み直す",
+    ghHint: "GitHubの画面を開きました。「Run workflow」→ 緑の「Run workflow」を押すと、数分後に公式の最新カードリストが反映されます（リポジトリの持ち主だけが操作できます）。終わったら「データを読み込み直す」を押してください。",
+    reloaded: d => `最新のデータを読み込みました（データ更新日時 ${d}）`, refetch: "取得済みの弾も公式から取り直す", go: "表示する",
     official: "公式のカード詳細 ↗", hint: "← → で切り替え／Esc で閉じる", prev: "前のカード", next: "次のカード",
     edShort: {ja: "日本語版", en: "英語版"},
     count: n => `${n}枚`,
@@ -980,7 +987,10 @@ const T = {
     cols: "Columns", fewer: "Fewer columns", moreCols: "More columns", more: "Show more",
     sheetTitle: "Choose sets to show", close: "Close", edLabel: "Card edition", edJa: "Japanese", edEn: "English",
     qLatest: "Latest booster", qBoosters: "All boosters", qPromo: "Promos", selCount: n => `${n} set${n === 1 ? "" : "s"} selected`, qCached: "All downloaded", qNone: "Clear",
-    sRefresh: "Refresh set list", loading: "Loading…", refetch: "Re-download sets already saved", go: "Show",
+    sRefresh: "Refresh set list", loading: "Loading…",
+    ghUpdate: "Update card list", reload: "Reload data",
+    ghHint: "GitHub opened. Press \"Run workflow\" → the green \"Run workflow\" to fetch the latest official card list (takes a few minutes; only the repository owner can do this). Then press \"Reload data\".",
+    reloaded: d => `Latest data loaded (data updated ${d})`, refetch: "Re-download sets already saved", go: "Show",
     official: "Official card page ↗", hint: "← → to browse / Esc to close", prev: "Previous card", next: "Next card",
     edShort: {ja: "JP", en: "EN"},
     count: n => `${n} card${n === 1 ? "" : "s"}`,
@@ -1483,8 +1493,28 @@ $("modal").addEventListener("touchend", e => {
   else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5 && $("modal").scrollTop <= 0) closeCard(false);
 }, {passive: true});
 
+/* ---------- カードリストの更新（公開版：GitHub の更新処理を開く／データを読み込み直す） ---------- */
+const GH_RUN = (() => {
+  const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i);
+  const repo = location.pathname.split("/").filter(Boolean)[0];
+  return m && repo ? `https://github.com/${m[1]}/${repo}/actions/workflows/update.yml` : "";
+})();
+$("ghUpdate").addEventListener("click", () => setProg(t("ghHint")));
+$("sReload").addEventListener("click", async () => {
+  if (busy) return;
+  [PROD, setData, PROMO].forEach(o => Object.keys(o).forEach(k => delete o[k]));
+  setProg(t("loading"));
+  try {
+    await ensureProducts(sheetEd); buildSheet();
+    if (sheetEd === ED && LOADED.length) await loadSets(ED, LOADED.filter(c => c in PROD[ED].idx), false);
+    setProg(t("reloaded")(GEN[sheetEd] || ""), 1);
+  } catch(e) { setProg(t("listFail") + e.message, 0, true); }
+});
+
 /* ---------- 起動 ---------- */
 if (STATIC) {
+  if (GH_RUN) { $("ghUpdate").href = GH_RUN; $("ghUpdate").hidden = false; }
+  $("sReload").hidden = false;
   $("sRefresh").hidden = true;
   $("refetch").closest("label").hidden = true;
   document.querySelector('.quick [data-q="cached"]').hidden = true;
