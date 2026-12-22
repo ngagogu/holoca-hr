@@ -1002,7 +1002,7 @@ const T = {
     sRefresh: "弾の一覧を更新", loading: "読み込み中…",
     ghUpdate: "カードリストを更新", reload: "データを読み込み直す",
     uTitle: "カードリストの自動更新（管理者用）", uPh: "github_pat_… を貼り付け", uSave: "登録して更新する", uDel: "登録を削除",
-    uBody: (repo, run) => `<p>このボタンで更新を始めるには、GitHubの「トークン」を<b>この端末に一度だけ</b>登録します。トークンはこの端末のブラウザの中にだけ保存され、公開ページやリポジトリには書き込まれません。使えるのはリポジトリ（${repo}）の持ち主だけです。</p>
+    uBody: (repo, run) => `<p>このボタンで更新を始めるには、GitHubの「トークン」を<b>この端末に一度だけ</b>登録します。トークンはこの端末のブラウザの中にだけ保存され、公開ページやリポジトリには書き込まれません。使えるのはリポジトリ（${repo}）の持ち主だけで、登録していない端末には更新ボタン自体が表示されません。</p>
 <ol><li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHubのトークン作成画面</a>を開く</li>
 <li>Token name：holoca-hr 更新ボタン／Expiration：お好みの期限（例 1年）</li>
 <li>Repository access：<b>Only select repositories</b> → <b>${repo.split("/")[1]}</b> だけを選ぶ</li>
@@ -1053,7 +1053,7 @@ const T = {
     sRefresh: "Refresh set list", loading: "Loading…",
     ghUpdate: "Update card list", reload: "Reload data",
     uTitle: "Automatic card list update (owner only)", uPh: "Paste github_pat_…", uSave: "Save and update", uDel: "Remove",
-    uBody: (repo, run) => `<p>To start updates from this button, register a GitHub <b>token on this device once</b>. It is stored only in this browser and is never written to the public page or the repository. Only the owner of ${repo} can use it.</p>
+    uBody: (repo, run) => `<p>To start updates from this button, register a GitHub <b>token on this device once</b>. It is stored only in this browser and is never written to the public page or the repository. Only the owner of ${repo} can use it; devices without a token don't show the update button at all.</p>
 <ol><li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub's new token page</a></li>
 <li>Token name: holoca-hr update button / Expiration: as you like (e.g. 1 year)</li>
 <li>Repository access: <b>Only select repositories</b> → choose only <b>${repo.split("/")[1]}</b></li>
@@ -1633,14 +1633,20 @@ function openUpd(msg){
 const closeUpd = () => $("upd").classList.remove("open");
 $("uCancel").onclick = closeUpd;
 $("upd").addEventListener("click", e => { if (e.target === $("upd")) closeUpd(); });
-$("uDel").onclick = () => { try { localStorage.removeItem("holocaHR.ghToken"); } catch(e){} openUpd(); $("uMsg").textContent = t("uDeleted"); };
+$("uDel").onclick = () => {
+  try { localStorage.removeItem("holocaHR.ghToken"); } catch(e){}
+  showUpdBtn(); openUpd(); $("uMsg").textContent = t("uDeleted");
+};
+// 更新ボタンは、許可された端末（トークンを登録済み）にだけ出す。登録は ?admin を付けて開いたときだけ受け付ける
+const ADMIN = new URLSearchParams(location.search).has("admin");
+function showUpdBtn(){ $("ghUpdate").hidden = !(GH && (ghTok() || ADMIN)); }
 $("uSave").onclick = async () => {
   const tok = $("uTok").value.trim() || ghTok();
   if (!tok) { $("uMsg").style.color = ""; $("uMsg").textContent = t("uNeed"); return; }
   $("uSave").disabled = true;
   const r = await startUpdate(tok);
   $("uSave").disabled = false;
-  if (r === true) { $("uTok").value = ""; closeUpd(); }
+  if (r === true) { $("uTok").value = ""; closeUpd(); showUpdBtn(); }
   else { $("uMsg").style.color = ""; $("uMsg").textContent = r; }
 };
 $("ghUpdate").addEventListener("click", async () => {
@@ -1694,7 +1700,9 @@ async function watchUpdate(){
 
 /* ---------- 起動 ---------- */
 if (STATIC) {
-  if (GH) { $("ghUpdate").hidden = false; if (store.get("upd", null) && ghTok()) watchUpdate(); }
+  showUpdBtn();
+  if (GH && store.get("upd", null) && ghTok()) watchUpdate();
+  if (GH && ADMIN && !ghTok()) openUpd();
   $("sReload").hidden = false;
   $("sRefresh").hidden = true;
   $("refetch").closest("label").hidden = true;
