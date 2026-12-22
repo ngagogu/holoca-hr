@@ -46,8 +46,9 @@ SITES = {
 UA = "Mozilla/5.0 (compatible; holoca-hr-viewer/3.0; personal use)"
 HIGH_RARITIES = ["SEC", "OUR", "UR", "HR", "SY", "SR", "S"]  # ハイレア（OSR は対象外）
 PROMO_RARITIES = ["P"]                                       # プロモ
-RARITIES = HIGH_RARITIES + PROMO_RARITIES                    # 表示するレアリティ
-DATA_VERSION = 2            # 保存データの形式。変わったら各弾を取り直す（2: プロモを追加）
+NORMAL_RARITIES = ["RR", "R", "U", "C"]                      # 通常レアリティ（画面では初期状態オフ）
+RARITIES = HIGH_RARITIES + PROMO_RARITIES + NORMAL_RARITIES  # 取得・表示するレアリティ
+DATA_VERSION = 3            # 保存データの形式。変わったら各弾を取り直す（2: プロモを追加、3: 通常レアリティを追加）
 WAIT_SEC = 0.6              # 公式サイトへの1リクエストごとの待ち時間（負荷を抑える）
 MAX_PAGES = 60              # 1弾あたりのページ数の上限（1ページ15枚）
 PRODUCTS_TTL = 12 * 3600    # 弾の一覧を取り直す間隔（秒）
@@ -194,9 +195,9 @@ class Store:
         print(f"[{self.edition}] {msg}")
 
     def fetch_set(self, code):
-        """ハイレアとプロモを別々に問い合わせる（プロモは画像名にレアリティが無いものがあるため）"""
+        """ハイレア・通常レアとプロモを別々に問い合わせる（プロモは画像名にレアリティが無いものがあるため）"""
         cards, seen = [], set()
-        for group, default in ((HIGH_RARITIES, None), (PROMO_RARITIES, "P")):
+        for group, default in ((HIGH_RARITIES + NORMAL_RARITIES, None), (PROMO_RARITIES, "P")):
             rare_q = "&".join(f"rare%5B{i}%5D={r}" for i, r in enumerate(group))
             for page in range(1, MAX_PAGES + 1):
                 url = (f"{self.base}/cardlist/cardsearch_ex?keyword=&expansion_name={urllib.parse.quote(code)}"
@@ -211,7 +212,7 @@ class Store:
                         seen.add(it["img"])
                         it["product"] = code
                         cards.append(it)
-                self.log(f"  {code}: {'/'.join(group)} {page}ページ目（計{len(cards)}枚）")
+                self.log(f"  {code}: {'ハイレア・通常' if default is None else 'プロモ'} {page}ページ目（計{len(cards)}枚）")
                 time.sleep(WAIT_SEC)
         return cards
 
@@ -246,6 +247,7 @@ class Store:
         for p in data["items"]:
             s = self.load_set(p["code"])
             out.append({**p, "cached": bool(s), "count": len(s["cards"]) if s else 0,
+                        "high": sum(c["rare"] not in NORMAL_RARITIES for c in s["cards"]) if s else 0,
                         "fetched_at": s["fetched_at"] if s else ""})
         return out
 
@@ -710,6 +712,8 @@ h1{font-size:17px;margin:0 6px 0 0;letter-spacing:.03em;white-space:nowrap}
   padding:0 12px;font-size:13px;font-weight:700;user-select:none}
 .chip.on{color:#111;background:var(--c,#ccc);border-color:var(--c,#ccc)}
 .chip small{font-weight:400;opacity:.75;margin-left:4px;font-size:11px}
+.chip.grpchip{margin-left:10px;border-style:dashed}
+.chip.grpchip.on{border-style:solid}
 select,#q{height:36px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:0 10px;font-size:14px}
 .qform{position:relative;margin:0;display:flex}
 #q{padding-right:34px;-webkit-user-select:text;user-select:text}
@@ -942,9 +946,12 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 {
 const STATIC = /*__STATIC__*/false;   // true = 公開用ページ（data/*.json を読む）
 const SITE = {ja: "https://hololive-official-cardgame.com", en: "https://en.hololive-official-cardgame.com"};
-const ORDER = ["SEC","OUR","UR","HR","SY","SR","S","P"];
-const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",SR:"#6ec8ff",S:"#b8c0cc",P:"#ffb36b"};
-const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","SR","P"];   // S は初期状態でオフ
+const ORDER = ["SEC","OUR","UR","HR","SY","SR","S","P","RR","R","U","C"];
+const NORMAL = ["RR","R","U","C"];                          // 通常レアリティ
+const COLOR = {SEC:"#ffd34d",OUR:"#ff7ad9",UR:"#f5c542",HR:"#c9a7ff",SY:"#7ee0c3",SR:"#6ec8ff",S:"#b8c0cc",P:"#ffb36b",
+               RR:"#ff8f8f",R:"#9fb4ff",U:"#9fe0a6",C:"#d4d4d4"};
+const DEFAULT_ON = ["SEC","OUR","UR","HR","SY","SR","P"];   // S と通常レアリティは初期状態でオフ
+const isHigh = c => !NORMAL.includes(c.rare);
 const STEP = 120;                                         // 一度に描画する枚数
 
 /* ---------- 画面の文言（日本語 / English） ---------- */
@@ -968,7 +975,8 @@ const T = {
     srcTitle: "配布元", srcNone: "配布元の記録はまだありません", srcUpdating: "配布元を確認中です。しばらくしてから開き直してください",
     srcAmbiguous: "※同じカード番号のプロモが複数あるため、配布元は候補です", srcManual: "手動で追記",
     noSets: "表示する収録弾がまだ選ばれていません", pickSets: "収録弾を選ぶ", noMatch: "条件に合うカードがありません",
-    stSaved: (n, at) => `取得済み ${n}枚<br>${at}`, stCount: n => `${n}枚`, stNone: "ハイレアなし", stNot: "未取得",
+    stSaved: (n, at, h) => `取得済み ${n}枚（ハイレア${h}）<br>${at}`, stCount: (n, h) => `${n}枚（ハイレア${h}）`, stNone: "カードなし",
+    normalAll: "通常レア", stNot: "未取得",
     released: d => `${d} 発売`, other: "その他",
     pick: "見たい弾にチェックを入れて「表示する」を押してください",
     pickSrv: "見たい弾にチェックを入れて「表示する」を押してください（初回は1弾あたり数秒かかります）",
@@ -999,7 +1007,8 @@ const T = {
     srcTitle: "Distributed via", srcNone: "No distribution record yet", srcUpdating: "Checking distribution sources. Please reopen in a moment",
     srcAmbiguous: "* Several promos share this card number, so these are candidates", srcManual: "added manually",
     noSets: "No sets selected yet", pickSets: "Choose sets", noMatch: "No cards match your filters",
-    stSaved: (n, at) => `Saved · ${n}<br>${at}`, stCount: n => `${n} card${n === 1 ? "" : "s"}`, stNone: "No high rares", stNot: "Not downloaded",
+    stSaved: (n, at, h) => `Saved · ${n} (${h} high)<br>${at}`, stCount: (n, h) => `${n} card${n === 1 ? "" : "s"} (${h} high)`, stNone: "No cards",
+    normalAll: "Normal rares", stNot: "Not downloaded",
     released: d => `Released ${d}`, other: "Other",
     pick: "Tick the sets you want, then press Show",
     pickSrv: "Tick the sets you want, then press Show (the first download takes a few seconds per set)",
@@ -1139,7 +1148,7 @@ $("cPlus").onclick = () => stepCols(1);
 addEventListener("resize", applyCols);
 
 /* ---------- 収録弾の選択 ---------- */
-const noHigh = p => p.cached && !p.count;
+const noHigh = p => p.cached && !p.count;   // 取得したが表示できるカードが1枚も無い弾
 function buildSheet(){
   document.querySelectorAll(".seg [data-ed]").forEach(b => {
     const on = b.dataset.ed === sheetEd;
@@ -1158,7 +1167,7 @@ function buildSheet(){
     <label class="row${noHigh(p) ? " off" : ""}">
       <input type="checkbox" value="${esc(p.code)}"${chosen.has(p.code) && !noHigh(p) ? " checked" : ""}${noHigh(p) ? " disabled" : ""}>
       <span class="nm">${esc(p.name)}</span>
-      <span class="st${p.cached && p.count ? " ok" : ""}">${p.cached ? (p.count ? (STATIC ? esc(t("stCount")(p.count)) : t("stSaved")(p.count, esc(p.fetched_at))) : esc(t("stNone"))) : esc(t("stNot"))}</span>
+      <span class="st${p.cached && p.count ? " ok" : ""}">${p.cached ? (p.count ? (STATIC ? esc(t("stCount")(p.count, p.high ?? p.count)) : t("stSaved")(p.count, esc(p.fetched_at), p.high ?? p.count)) : esc(t("stNone"))) : esc(t("stNot"))}</span>
       <span class="sub">${esc(p.code)}${p.date ? "｜" + esc(t("released")(p.date)) : ""}</span>
     </label>`).join("")).join("") || `<p class="grp">${esc(t("listFail"))}</p>`;
   updateQuick();
@@ -1247,7 +1256,7 @@ async function loadSets(ed, codes, refetch){
     setProg(t("step")(STATIC || (p && p.cached && !refetch) ? t("reading") : t("fetching"), c, i + 1, codes.length), i / codes.length);
     try {
       setData[key] = await getSet(ed, c, refetch);
-      if (p) { p.cached = true; p.count = setData[key].cards.length; p.fetched_at = setData[key].fetched_at; }
+      if (p) { p.cached = true; p.count = setData[key].cards.length; p.high = setData[key].cards.filter(isHigh).length; p.fetched_at = setData[key].fetched_at; }
     } catch(e) { failed.push(c + (LANG === "ja" ? "（" + e.message + "）" : " (" + e.message + ")")); }
   }
   busy = false; $("sGo").disabled = false;
@@ -1273,7 +1282,17 @@ function buildProductSelect(){
 function buildFilters(){
   const counts = {};
   CARDS.forEach(c => counts[c.rare] = (counts[c.rare] || 0) + 1);
-  $("chips").replaceChildren(...ORDER.map(r => {
+  const sep = document.createElement("button");
+  const syncSep = () => { const on = NORMAL.every(r => active.has(r)); sep.classList.toggle("on", on); sep.setAttribute("aria-pressed", on); };
+  sep.className = "chip grpchip"; sep.style.setProperty("--c", "#e8e8e8");
+  sep.textContent = t("normalAll");
+  sep.onclick = () => {
+    const on = !NORMAL.every(r => active.has(r));
+    NORMAL.forEach(r => on ? active.add(r) : active.delete(r));
+    store.set("rare", [...active]); buildFilters(); render();
+  };
+  syncSep();
+  $("chips").replaceChildren(...ORDER.flatMap(r => {
     const b = document.createElement("button");
     b.className = "chip" + (active.has(r) ? " on" : "");
     b.style.setProperty("--c", COLOR[r]);
@@ -1282,9 +1301,9 @@ function buildFilters(){
     b.onclick = () => {
       active.has(r) ? active.delete(r) : active.add(r);
       b.classList.toggle("on", active.has(r)); b.setAttribute("aria-pressed", active.has(r));
-      store.set("rare", [...active]); render();
+      store.set("rare", [...active]); syncSep(); render();
     };
-    return b;
+    return r === NORMAL[0] ? [sep, b] : [b];
   }));
   $("product").value = "";
   buildProductSelect();
@@ -1394,7 +1413,7 @@ function render(){
     $("emptyPick").onclick = openSheet;
   } else em.textContent = t("noMatch");
   $("count").textContent = LOADED.length ? `${t("edShort")[ED]} · ${t("count")(view.length)}` : "";
-  const nf = (DEFAULT_ON.some(r => !active.has(r)) || active.has("S") ? 1 : 0) + (prod ? 1 : 0) + (q ? 1 : 0);
+  const nf = (DEFAULT_ON.some(r => !active.has(r)) || [...active].some(r => !DEFAULT_ON.includes(r)) ? 1 : 0) + (prod ? 1 : 0) + (q ? 1 : 0);
   $("fcount").hidden = !nf; $("fcount").textContent = nf;
 }
 $("more").onclick = showMore;
