@@ -147,7 +147,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 .shead .x{margin-left:auto;width:40px;height:40px;border:0;background:none;font-size:26px}
 .quick{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:1px solid var(--line)}
 .quick button{height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-size:12px}
-.quick .qlink{display:inline-flex;align-items:center;height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--accent);color:var(--accent);font-size:12px;font-weight:700;text-decoration:none}
+.quick .qlink{display:inline-flex;align-items:center;height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--accent);background:none;color:var(--accent);font-size:12px;font-weight:700;text-decoration:none}
 .quick .qlink::before{content:"↻ "}
 .quick button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#06121b;font-weight:800}
 .quick button[aria-pressed="true"]::before{content:"✓ "}
@@ -187,7 +187,7 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
       <button data-q="cached" data-i18n="qCached">取得済みすべて</button>
       <button data-q="none" data-i18n="qNone">選択を解除</button>
       <button id="sRefresh" data-i18n="sRefresh">弾の一覧を更新</button>
-      <a id="ghUpdate" class="qlink" target="_blank" rel="noopener noreferrer" hidden data-i18n="ghUpdate">カードリストを更新</a>
+      <button id="ghUpdate" class="qlink" hidden data-i18n="ghUpdate">カードリストを更新</button>
       <button id="sReload" hidden data-i18n="reload">データを読み込み直す</button>
     </div>
     <div class="slist" id="slist"><p class="grp" data-i18n="loading">読み込み中…</p></div>
@@ -258,6 +258,42 @@ main{padding:16px calc(16px + var(--sr)) calc(60px + var(--sb)) calc(16px + var(
 }
 @media (max-width:560px){h1{display:none}.count{font-size:12px}.top{gap:6px}.hbtn{padding:0 10px}.hbtn.lang{gap:4px;padding:0 8px}.lname{display:none}.lcode{display:inline}}
 </style>
+<!-- カードリストの自動更新（管理者用） -->
+<style>
+.upd{position:fixed;inset:0;z-index:30;display:none;background:rgba(5,6,10,.75);align-items:center;justify-content:center;padding:20px}
+.upd.open{display:flex}
+.ubox{width:min(560px,100%);max-height:90vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px 18px calc(16px + var(--sb));font-size:13px;line-height:1.7}
+.ubox h2{font-size:16px;margin:0 0 8px}
+.ubox ol{padding-left:1.3em;margin:8px 0}
+.ubox a{color:var(--accent)}
+.ubox .warn{color:var(--sub);font-size:12px}
+.ubox input{width:100%;height:42px;margin:8px 0;background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:0 10px;font-size:16px;color:var(--text)}
+.ubtns{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:6px}
+.ubtns button{height:40px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);font-size:13px}
+.ubtns .ok{background:var(--accent);border-color:var(--accent);color:#06121b;font-weight:800}
+.ubtns .del{margin-right:auto;color:var(--ng)}
+.umsg{min-height:1.2em;font-size:12px;color:var(--ng)}
+.toast{position:fixed;left:50%;bottom:calc(16px + var(--sb));transform:translateX(-50%);z-index:40;max-width:min(92vw,560px);
+  background:var(--panel2);border:1px solid var(--accent);border-radius:12px;padding:10px 14px;font-size:13px;line-height:1.5;box-shadow:0 8px 30px rgba(0,0,0,.5);display:flex;gap:10px;align-items:center}
+.toast.err{border-color:var(--ng)}
+.toast a{color:var(--accent)}
+.toast button{border:0;background:none;font-size:20px;line-height:1;padding:0 2px;color:var(--sub)}
+</style>
+<div class="upd" id="upd" role="dialog" aria-modal="true" aria-labelledby="uTitle">
+  <div class="ubox">
+    <h2 id="uTitle" data-i18n="uTitle">カードリストの自動更新（管理者用）</h2>
+    <div id="uBody"></div>
+    <input type="password" id="uTok" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n-ph="uPh">
+    <div class="umsg" id="uMsg"></div>
+    <div class="ubtns">
+      <button class="del" id="uDel" data-i18n="uDel">登録を削除</button>
+      <button id="uCancel" data-i18n="close">閉じる</button>
+      <button class="ok" id="uSave" data-i18n="uSave">登録して更新する</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden><span id="toastMsg"></span><button id="toastX" data-i18n-aria="close">×</button></div>
+
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="mName">
   <span class="pos" id="mPos"></span>
   <button class="close" id="mClose" data-i18n-aria="close">×</button>
@@ -300,7 +336,26 @@ const T = {
     qLatest: "最新のブースター", qBoosters: "ブースターすべて", qPromo: "プロモ", selCount: n => `${n}弾を選択中`, qCached: "取得済みすべて", qNone: "選択を解除",
     sRefresh: "弾の一覧を更新", loading: "読み込み中…",
     ghUpdate: "カードリストを更新", reload: "データを読み込み直す",
-    ghHint: "GitHubの画面を開きました。「Run workflow」→ 緑の「Run workflow」を押すと、数分後に公式の最新カードリストが反映されます（リポジトリの持ち主だけが操作できます）。終わったら「データを読み込み直す」を押してください。",
+    uTitle: "カードリストの自動更新（管理者用）", uPh: "github_pat_… を貼り付け", uSave: "登録して更新する", uDel: "登録を削除",
+    uBody: (repo, run) => `<p>このボタンで更新を始めるには、GitHubの「トークン」を<b>この端末に一度だけ</b>登録します。トークンはこの端末のブラウザの中にだけ保存され、公開ページやリポジトリには書き込まれません。使えるのはリポジトリ（${repo}）の持ち主だけで、登録していない端末には更新ボタン自体が表示されません。</p>
+<ol><li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHubのトークン作成画面</a>を開く</li>
+<li>Token name：holoca-hr 更新ボタン／Expiration：お好みの期限（例 1年）</li>
+<li>Repository access：<b>Only select repositories</b> → <b>${repo.split("/")[1]}</b> だけを選ぶ</li>
+<li>Permissions → Repository permissions → <b>Actions：Read and write</b>（ほかは変更しない）</li>
+<li>「Generate token」を押し、表示された値をコピーして下の欄に貼り付ける</li></ol>
+<p class="warn">トークンはパスワードと同じ扱いです。チャットやメールなど、この欄以外には貼り付けないでください。端末を手放すときは「登録を削除」を押し、GitHubでもトークンを削除してください。<a href="${run}" target="_blank" rel="noopener noreferrer">GitHubの更新画面を直接開く</a></p>`,
+    uSet: "この端末には登録済みです。別のトークンに替えるときは貼り付けてください。",
+    uNeed: "トークンを貼り付けてください。", uDeleted: "この端末からトークンを削除しました。",
+    uE401: "トークンが無効か、期限切れです。作り直して登録してください。",
+    uE403: "トークンに「Actions：Read and write」の権限がありません。",
+    uE404: "トークンでこのリポジトリを操作できません（Repository access の選択を確認してください）。",
+    uEnet: "GitHubに接続できませんでした。通信状態を確認してください。",
+    uStart: "更新を開始しました。公式サイトから取得しています…",
+    uWait: m => `更新中…（${m}分経過・通常は数分〜15分）`,
+    uDone: "更新が終わりました。最新のデータを読み込んでいます…",
+    uShown: d => `最新のカードリストを表示しました（データ更新日時 ${d}）`,
+    uFail: url => `更新に失敗しました。<a href="${url}" target="_blank" rel="noopener noreferrer">GitHubで詳細を見る</a>`,
+    uLost: url => `更新の状況を確認できませんでした。<a href="${url}" target="_blank" rel="noopener noreferrer">GitHubで確認</a>`,
     reloaded: d => `最新のデータを読み込みました（データ更新日時 ${d}）`, refetch: "取得済みの弾も公式から取り直す", go: "表示する",
     official: "公式のカード詳細 ↗", hint: "← → で切り替え／Esc で閉じる", prev: "前のカード", next: "次のカード",
     edShort: {ja: "日本語版", en: "英語版"},
@@ -332,7 +387,26 @@ const T = {
     qLatest: "Latest booster", qBoosters: "All boosters", qPromo: "Promos", selCount: n => `${n} set${n === 1 ? "" : "s"} selected`, qCached: "All downloaded", qNone: "Clear",
     sRefresh: "Refresh set list", loading: "Loading…",
     ghUpdate: "Update card list", reload: "Reload data",
-    ghHint: "GitHub opened. Press \"Run workflow\" → the green \"Run workflow\" to fetch the latest official card list (takes a few minutes; only the repository owner can do this). Then press \"Reload data\".",
+    uTitle: "Automatic card list update (owner only)", uPh: "Paste github_pat_…", uSave: "Save and update", uDel: "Remove",
+    uBody: (repo, run) => `<p>To start updates from this button, register a GitHub <b>token on this device once</b>. It is stored only in this browser and is never written to the public page or the repository. Only the owner of ${repo} can use it; devices without a token don't show the update button at all.</p>
+<ol><li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub's new token page</a></li>
+<li>Token name: holoca-hr update button / Expiration: as you like (e.g. 1 year)</li>
+<li>Repository access: <b>Only select repositories</b> → choose only <b>${repo.split("/")[1]}</b></li>
+<li>Permissions → Repository permissions → <b>Actions: Read and write</b> (leave the rest)</li>
+<li>Press "Generate token", copy the value and paste it below</li></ol>
+<p class="warn">Treat the token like a password: never paste it anywhere else (chat, e-mail…). Before giving this device away, press "Remove" and delete the token on GitHub too. <a href="${run}" target="_blank" rel="noopener noreferrer">Open GitHub's workflow page instead</a></p>`,
+    uSet: "A token is saved on this device. Paste a new one to replace it.",
+    uNeed: "Paste a token.", uDeleted: "Token removed from this device.",
+    uE401: "The token is invalid or expired. Create a new one.",
+    uE403: "The token lacks the \"Actions: Read and write\" permission.",
+    uE404: "The token cannot access this repository (check Repository access).",
+    uEnet: "Could not reach GitHub. Check your connection.",
+    uStart: "Update started. Fetching from the official site…",
+    uWait: m => `Updating… (${m} min, usually a few to 15 min)`,
+    uDone: "Update finished. Loading the latest data…",
+    uShown: d => `Showing the latest card list (data updated ${d})`,
+    uFail: url => `The update failed. <a href="${url}" target="_blank" rel="noopener noreferrer">Details on GitHub</a>`,
+    uLost: url => `Could not check the update status. <a href="${url}" target="_blank" rel="noopener noreferrer">Check on GitHub</a>`,
     reloaded: d => `Latest data loaded (data updated ${d})`, refetch: "Re-download sets already saved", go: "Show",
     official: "Official card page ↗", hint: "← → to browse / Esc to close", prev: "Previous card", next: "Next card",
     edShort: {ja: "JP", en: "EN"},
@@ -831,6 +905,7 @@ $("mPrev").onclick = () => openCard(cur - 1);
 $("mNext").onclick = () => openCard(cur + 1);
 $("modal").addEventListener("click", e => { if (e.target.id === "modal") closeCard(false); });
 document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("upd").classList.contains("open")) { closeUpd(); return; }
   if (e.key === "Escape" && $("sheet").classList.contains("open")) { closeSheet(); return; }
   if (cur < 0) return;
   if (e.key === "Escape") closeCard(false);
@@ -847,27 +922,122 @@ $("modal").addEventListener("touchend", e => {
   else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5 && $("modal").scrollTop <= 0) closeCard(false);
 }, {passive: true});
 
-/* ---------- カードリストの更新（公開版：GitHub の更新処理を開く／データを読み込み直す） ---------- */
-const GH_RUN = (() => {
+/* ---------- カードリストの更新（公開版：ボタンから GitHub の更新処理を直接動かす） ---------- */
+// トークンは持ち主の端末の localStorage にだけ置く（公開ページ・リポジトリには一切含めない）
+const GH = (() => {
   const m = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i);
   const repo = location.pathname.split("/").filter(Boolean)[0];
-  return m && repo ? `https://github.com/${m[1]}/${repo}/actions/workflows/update.yml` : "";
+  return m && repo ? {repo: `${m[1]}/${repo}`, run: `https://github.com/${m[1]}/${repo}/actions/workflows/update.yml`} : null;
 })();
-$("ghUpdate").addEventListener("click", () => setProg(t("ghHint")));
+const GH_API = "https://api.github.com";
+const ghTok = () => store.get("ghToken", "");
+function ghFetch(path, opt = {}, tok = ghTok()){
+  return fetch(GH_API + path, {...opt, cache: "no-store", headers: {
+    "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "Authorization": "Bearer " + tok,
+    ...(opt.body ? {"Content-Type": "application/json"} : {})}});
+}
+function ghErr(status){ return t(status === 401 ? "uE401" : status === 403 ? "uE403" : status === 404 ? "uE404" : "uEnet") + (status > 0 && ![401,403,404].includes(status) ? ` (HTTP ${status})` : ""); }
+
+function toast(html, err, sticky){
+  $("toastMsg").innerHTML = html; $("toast").classList.toggle("err", !!err); $("toast").hidden = false;
+  clearTimeout(toast.tm); if (!sticky) toast.tm = setTimeout(() => $("toast").hidden = true, 9000);
+}
+$("toastX").onclick = () => $("toast").hidden = true;
+
+async function reloadData(){
+  [PROD, setData, PROMO].forEach(o => Object.keys(o).forEach(k => delete o[k]));
+  await ensureProducts(sheetEd); buildSheet();
+  if (sheetEd !== ED) await ensureProducts(ED);
+  if (LOADED.length) await loadSets(ED, LOADED.filter(c => c in PROD[ED].idx), false);
+  return GEN[ED] || GEN[sheetEd] || "";
+}
 $("sReload").addEventListener("click", async () => {
   if (busy) return;
-  [PROD, setData, PROMO].forEach(o => Object.keys(o).forEach(k => delete o[k]));
   setProg(t("loading"));
-  try {
-    await ensureProducts(sheetEd); buildSheet();
-    if (sheetEd === ED && LOADED.length) await loadSets(ED, LOADED.filter(c => c in PROD[ED].idx), false);
-    setProg(t("reloaded")(GEN[sheetEd] || ""), 1);
-  } catch(e) { setProg(t("listFail") + e.message, 0, true); }
+  try { setProg(t("reloaded")(await reloadData()), 1); }
+  catch(e) { setProg(t("listFail") + e.message, 0, true); }
 });
+
+function openUpd(msg){
+  $("uBody").innerHTML = t("uBody")(esc(GH.repo), esc(GH.run));
+  $("uTok").value = ""; $("uMsg").textContent = msg || (ghTok() ? t("uSet") : "");
+  $("uMsg").style.color = msg ? "" : "var(--sub)";
+  $("uDel").hidden = !ghTok();
+  $("upd").classList.add("open");
+}
+const closeUpd = () => $("upd").classList.remove("open");
+$("uCancel").onclick = closeUpd;
+$("upd").addEventListener("click", e => { if (e.target === $("upd")) closeUpd(); });
+$("uDel").onclick = () => {
+  try { localStorage.removeItem("holocaHR.ghToken"); } catch(e){}
+  showUpdBtn(); openUpd(); $("uMsg").textContent = t("uDeleted");
+};
+// 更新ボタンは、許可された端末（トークンを登録済み）にだけ出す。登録は ?admin を付けて開いたときだけ受け付ける
+const ADMIN = new URLSearchParams(location.search).has("admin");
+function showUpdBtn(){ $("ghUpdate").hidden = !(GH && (ghTok() || ADMIN)); }
+$("uSave").onclick = async () => {
+  const tok = $("uTok").value.trim() || ghTok();
+  if (!tok) { $("uMsg").style.color = ""; $("uMsg").textContent = t("uNeed"); return; }
+  $("uSave").disabled = true;
+  const r = await startUpdate(tok);
+  $("uSave").disabled = false;
+  if (r === true) { $("uTok").value = ""; closeUpd(); showUpdBtn(); }
+  else { $("uMsg").style.color = ""; $("uMsg").textContent = r; }
+};
+$("ghUpdate").addEventListener("click", async () => {
+  if (store.get("upd", null)) { toast(esc(t("uStart"))); return; }       // 実行中なら二重に動かさない
+  if (!ghTok()) return openUpd();
+  const r = await startUpdate(ghTok());
+  if (r !== true) openUpd(r);
+});
+
+// 更新処理（GitHub Actions のワークフロー）を動かす。成功なら true、失敗ならエラー文
+async function startUpdate(tok){
+  const t0 = Date.now();
+  let res;
+  try { res = await ghFetch(`/repos/${GH.repo}/actions/workflows/update.yml/dispatches`, {method: "POST", body: JSON.stringify({ref: "main"})}, tok); }
+  catch(e) { return ghErr(0); }
+  if (!res.ok) return ghErr(res.status);
+  store.set("ghToken", tok);                         // 更新を始められたトークンだけを、この端末に保存する
+  store.set("upd", {t0});
+  toast(esc(t("uStart")), false, true);
+  watchUpdate();
+  return true;
+}
+// 実行状況を10秒ごとに確かめ、終わったら最新のデータを読み込み直す（ページを開き直しても続きから見守る）
+async function watchUpdate(){
+  if (watchUpdate.on) return; watchUpdate.on = true;
+  const st = store.get("upd", null);
+  try {
+    while (st) {
+      if (Date.now() - st.t0 > 45 * 60e3) { toast(t("uLost")(esc(GH.run)), true, true); break; }
+      let run = null;
+      try {
+        const r = await ghFetch(`/repos/${GH.repo}/actions/workflows/update.yml/runs?event=workflow_dispatch&per_page=5`);
+        if (r.status === 401 || r.status === 403 || r.status === 404) { toast(esc(ghErr(r.status)), true, true); break; }
+        if (r.ok) run = ((await r.json()).workflow_runs || []).find(x => Date.parse(x.created_at) >= st.t0 - 120e3) || null;
+      } catch(e) {}
+      if (run && run.status === "completed") {
+        if (run.conclusion !== "success") { toast(t("uFail")(esc(run.html_url)), true, true); break; }
+        toast(esc(t("uDone")), false, true);
+        await new Promise(r => setTimeout(r, 8000));       // 公開サイトへの反映を少し待つ
+        try { toast(esc(t("uShown")(await reloadData()))); } catch(e) { toast(esc(t("listFail") + e.message), true, true); }
+        break;
+      }
+      if (run) toast(esc(t("uWait")(Math.max(0, Math.round((Date.now() - st.t0) / 60e3)))), false, true);
+      await new Promise(r => setTimeout(r, watchUpdate.every || 10000));
+    }
+  } finally {
+    try { localStorage.removeItem("holocaHR.upd"); } catch(e) {}
+    watchUpdate.on = false;
+  }
+}
 
 /* ---------- 起動 ---------- */
 if (STATIC) {
-  if (GH_RUN) { $("ghUpdate").href = GH_RUN; $("ghUpdate").hidden = false; }
+  showUpdBtn();
+  if (GH && store.get("upd", null) && ghTok()) watchUpdate();
+  if (GH && ADMIN && !ghTok()) openUpd();
   $("sReload").hidden = false;
   $("sRefresh").hidden = true;
   $("refetch").closest("label").hidden = true;
