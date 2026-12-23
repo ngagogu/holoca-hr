@@ -35,11 +35,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: main                 # 待たされた実行でも、始まった時点の最新から作る（古い版から作ってぶつかるのを防ぐ）
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: 公式カードリストから取得してページを作る
         run: python holoca_hr_viewer.py --build-site site ${{ inputs.full && '--all' || '' }}
+      - name: 公開するページを取り分ける（この後のgit操作の影響を受けないように）
+        run: cp -r site "$RUNNER_TEMP/pages"
       - name: 取得したデータをリポジトリに保存（次回は差分だけ取得）
         run: |
           git config user.name "github-actions[bot]"
@@ -47,18 +51,22 @@ jobs:
           git add site
           if git diff --cached --quiet; then
             echo "変更なし"
-          else
-            git commit -m "カードデータを更新"
-            # 実行中に新しいファイルがアップロードされていても保存できるよう、最新に合わせてから送る
-            for i in 1 2 3; do
-              git pull --rebase origin main && git push && break
-              sleep 5
-            done
+            exit 0
           fi
+          git commit -q -m "カードデータを更新"
+          # 実行中に別の更新が保存されていた場合は、今回取得したデータを優先して合わせてから送る
+          for i in 1 2 3; do
+            if git pull --rebase -X theirs origin main && git push; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            sleep 5
+          done
+          echo "::warning::取得したデータをリポジトリに保存できませんでした。公開は続けます（次回の更新で取り直します）"
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: ${{ runner.temp }}/pages
 
   deploy:
     needs: build
